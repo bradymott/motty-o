@@ -1,0 +1,41 @@
+{
+  "name": "Super Motty-O",
+  "short_name": "Super Motty-O",
+  "description": "A Christmas adventure for the whole Mott family: chase Count Unwrappula and bring the presents home.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": [
+    "fullscreen",
+    "standalone"
+  ],
+  "orientation": "landscape",
+  "background_color": "#9ad0ff",
+  "theme_color": "#2a5ad8",
+  "categories": [
+    "games",
+    "kids",
+    "entertainment"
+  ],
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
