@@ -43,7 +43,7 @@ noscript p { position: fixed; inset: 0; display: grid; place-items: center; font
 <script>
 (function(){
 const MOTTY_APP = 'motty';
-const MOTTY_BUILD = "2026-12-04";
+const MOTTY_BUILD = "2026-12-09";
 /* ---- 00_core.js ---- */
 'use strict';
 /* ============================================================
@@ -19768,7 +19768,9 @@ const MottyTitleArt = {
     if (!src || typeof Image === 'undefined') { this.failed = true; return; }
     const im = new Image(); this.img = im;
     im.onload = () => { if (im.decode) im.decode().then(() => this.done(), () => this.done()); else this.done(); };
-    im.onerror = () => { this.failed = true; };
+    // a picture that fails to arrive (a dropped connection, the site briefly away) is asked for again a few times
+    // before the title settles for its 3D backdrop: one hiccup must not cost the porch picture for the whole visit
+    im.onerror = () => { this.img = null; this.tries = (this.tries || 0) + 1; if (this.tries >= 6) { this.failed = true; return; } setTimeout(() => this.load(), 1500 * this.tries); };
     im.src = src;
   },
   // the picture is ready: make its blurred copy
@@ -19786,12 +19788,19 @@ const MottyTitleArt = {
   },
   // shown on the title: loaded, and the phone held sideways. (While the title is being built the page is too busy
   // for the load event, so a picture that has quietly arrived counts too.)
-  use() { if (!this.ok && this.img && this.img.complete && this.img.naturalWidth) this.done(); return this.ok && Game.cssW > Game.cssH; },
+  // Held upright it shows too (9 Dec 2026): Brady saw the old 3D title on an upright phone and wanted the picture back.
+  use() { if (!this.ok && this.img && this.img.complete && this.img.naturalWidth) this.done(); return this.ok; },
   // where the picture goes. side: it covers the screen and the buttons stand in the garage and snow at the right.
   // Otherwise (a 16:9 phone, an iPad) the lettering and the family must both stay whole, so the picture may stop
   // short of the bottom (the snow carries on below it) and the buttons stand in a row along the bottom.
   fit(W, H, S) {
-    const P = this, cover = Math.max(H / P.PH, W / P.PW), at = s => Math.min(0, Math.max(W - P.PW * s, -P.LEFT * s));
+    const P = this;
+    // upright: the lettering and the whole family across the width, in the upper part; the buttons stack below it
+    if (H > W) {
+      const s = W / (P.FAMILY_R - P.LEFT + 70), h = P.PH * s, y = Math.max(S.t + 16, Math.min(H * 0.16, H - S.b - h - 330));
+      return { s, x: -(P.LEFT - 35) * s, y, w: P.PW * s, h, side: false, portrait: true };
+    }
+    const cover = Math.max(H / P.PH, W / P.PW), at = s => Math.min(0, Math.max(W - P.PW * s, -P.LEFT * s));
     let s = cover, x = at(s);
     const room = W - S.r - (x + P.FAMILY_R * s) - 12;
     if (room >= 168) return { s, x, y: Math.min(0, Math.max(H - P.PH * s, -24 * s)), w: P.PW * s, h: P.PH * s, side: true, room };
@@ -19802,6 +19811,17 @@ const MottyTitleArt = {
   draw(ctx, W, H, F, soft, alpha) {
     const im = soft && this.soft ? this.soft : this.img; if (!im) return;
     ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    if (F.portrait) {
+      // the whole screen: the blurred picture, a little darker, then the picture itself in its band
+      const bg = this.soft || this.img, c = Math.max(W / this.PW, H / this.PH);
+      ctx.drawImage(bg, (W - this.PW * c) * 0.45, (H - this.PH * c) / 2, this.PW * c, this.PH * c);
+      ctx.fillStyle = 'rgba(16,24,70,0.28)'; ctx.fillRect(0, 0, W, H);
+      if (!soft) {
+        ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(F.x, F.y + 6, F.w, F.h);
+        ctx.drawImage(this.img, F.x, F.y, F.w, F.h);
+      }
+      ctx.restore(); return;
+    }
     ctx.drawImage(im, F.x, F.y, F.w, F.h);
     const below = H - (F.y + F.h);
     if (below > 0.5) {
@@ -19881,7 +19901,11 @@ class MottyTitleScene extends BurnsPlayScene {
   buildArtMenu(W, H, S) {
     const A = MottyTitleArt, F = this.artFrame = A.fit(W, H, S), [play, worlds, chars, sets] = this.mainItems(), list = [];
     const btn = (m, x, y, w, h, max) => list.push({ x, y, w, h, label: m[0], primary: !!m[2], size: Math.round(Math.max(12, Math.min(max, (w - 20) / (m[0].length * 0.8)))), fn: m[1] });
-    if (F.side) {
+    if (F.portrait) {
+      // upright: a column under the picture
+      const w = Math.min(280, W * 0.76), x = (W - w) / 2; let y = Math.min(F.y + F.h + 30, H - S.b - 16 - (58 + 64 + 64 + 60));
+      btn(play, x, y, w, 58, 22); y += 68; btn(worlds, x, y, w, 54, 19); y += 64; btn(chars, x, y, w, 54, 19); y += 64; btn(sets, x, y, w, 50, 17);
+    } else if (F.side) {
       // a column in the garage and the snow at the right
       const R = W - S.r, w = Math.min(240, F.room), x = R - w; let y = H - S.b - 22 - (58 + 54 + 54 + 50 + 30);
       btn(play, x, y, w, 58, 22); y += 68; btn(worlds, x, y, w, 54, 19); y += 64; btn(chars, x, y, w, 54, 19); y += 64; btn(sets, x, y, w, 50, 17);

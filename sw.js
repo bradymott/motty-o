@@ -1,6 +1,6 @@
 // Motty-O service worker: the game loads instantly and works offline. Its caches are all named 'mottyo-*'
 // and it only ever touches those, so other apps on the same site keep theirs.
-const CACHE = 'mottyo-24502ef34c';
+const CACHE = 'mottyo-2427c86e11';
 const SHELL = ["./","./index.html","./manifest.webmanifest","./icon-180.png","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./title-porch.webp","./ending-gift.webp","./models/brady.glb.gz","./models/chinka.glb.gz","./models/count.glb.gz","./models/daisy.glb.gz","./models/erma.glb.gz","./models/henry.glb.gz","./models/livie.glb.gz","./models/megan.glb.gz","./models/motty.glb.gz","./models/riley.glb.gz","./models/tt.glb.gz","./models/tucker.glb.gz","./models/william.glb.gz","./models/winston.glb.gz","./models/index.json","./models/versions.json"];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
