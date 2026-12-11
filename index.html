@@ -18109,14 +18109,14 @@ const MottyVillain = {
 // (metres; else 20) and is posed every frame (else every other frame beyond 25 m): the Count is chased at a distance
 const MOTTY_MODELS = {
   motty: { rig: 'human' }, brady: { rig: 'human', shrug: 0.8 }, livie: { rig: 'human' }, riley: { rig: 'human' }, tt: { rig: 'human' }, megan: { rig: 'human' }, chinka: { rig: 'human' },
-  erma: { rig: 'human' }, grabber: { rig: 'human', file: 'count', tex: 1024, far: 45 },
+  erma: { rig: 'human' }, grabber: { rig: 'human', file: 'count', tex: 1024, far: 60 },
   winston: { rig: 'quad' }, daisy: { rig: 'quad' }, henry: { rig: 'quad' },
   // the boys (armOut: raised arms angle a little outward, clear of a broad hat brim)
   william: { rig: 'human', armOut: 0.12 }, tucker: { rig: 'human' }
 };
 // other modelled characters stay modelled this far out (beyond it the code-built body's low-detail level, as before:
 // the medium tier's triangle budget allows no more); the player is always the model
-BURNS_SKINACTOR.LOD_D2 = 20 * 20;
+BURNS_SKINACTOR.LOD_D2 = 60 * 60;   // (11 Dec 2026: was 20 m; the far ones draw the simplified mesh, posed every other frame, so the family never turns back into the old look)
 /* how the code-built skeleton drives a model's joints: [joint, bone | [boneA, boneB, k] (a blend), child joint for the
    rest-direction correction, the code-built rest direction of that segment (character space)]. Joints not listed keep
    their bind pose relative to their parent (shoulders, hands, toes, ends). The arms get a small outward bias: the
@@ -20103,7 +20103,8 @@ class MottyCampaignScene {
     this.ui = [this.playBtn,
       { x: S.l + 4, y: S.t + 2, w: 96, h: 40, label: '◀ TITLE', size: 13, fn: () => Game.setScene(new MottyTitleScene()) },
       { x: W - S.r - 190, y: S.t + 2, w: 186, h: 40, label: '', size: 13, fn: () => Game.setScene(new MottySelectScene({ from: 'campaign', then: () => Game.setScene(new MottyCampaignScene({ from: this.o.from })), back: () => Game.setScene(new MottyCampaignScene({ from: this.o.from })) })) },
-      { x: P.x + P.w - bw - 14, y: P.y + P.h - 108, w: bw, h: 38, label: 'PROVING GROUND', size: 12, fn: () => BurnsScenes.play(MOTTY_SANDBOX_ID) },
+      // (the proving ground is a test yard: like TRY-OUTS, only on a ?tests link or under the test browser, 11 Dec 2026)
+      ...(MottyTryouts.onMap() ? [{ x: P.x + P.w - bw - 14, y: P.y + P.h - 108, w: bw, h: 38, label: 'PROVING GROUND', size: 12, fn: () => BurnsScenes.play(MOTTY_SANDBOX_ID) }] : []),
       { x: S.l + 106, y: S.t + 2, w: 132, h: 40, label: 'TREASURES', size: 13, fn: () => MottyTreasures.open(null, 'presents') }];
     this.ui.focus = 0;
   }
