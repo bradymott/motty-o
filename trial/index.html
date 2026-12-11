@@ -43,7 +43,7 @@ noscript p { position: fixed; inset: 0; display: grid; place-items: center; font
 <script>
 (function(){
 const MOTTY_APP = 'motty';
-const MOTTY_BUILD = "2026-12-04";
+const MOTTY_BUILD = "2026-12-09";
 /* ---- 00_core.js ---- */
 'use strict';
 /* ============================================================
@@ -5617,7 +5617,7 @@ class BurnsRenderer {
       this.setLights(cam.lights || null);
       this.prepEnv(env);
       this.skinBegin(env, null, BURNS_ATLAS.T);
-      draw(this);
+      this.baking = true; try { draw(this); } finally { this.baking = false; }   // (a portrait or picture: modelled characters use their full mesh)
       // 2. tone map + grade it over the background, into the bottom-left corner of the GL canvas
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, w, h);
@@ -13666,7 +13666,10 @@ class BurnsPlayScene {
     const ch = this.pch; ch.x = 0; ch.y = 0; ch.z = 0; ch.yaw = 0.35; ch.scale = scale; ch.play(anim); ch.update(1 / 60); ch.faceOverride = model.man ? 3 : face; ch.compute();
     const r = box.portrait;
     const headY = BurnsRig.portraitPose(model, ch);   // people: model.headY; four-legged models and the sloth: their face
-    R.portrait({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, env, BURNS_ATLAS.T, [0.16, 0.1, 0.24], headY, RR => BurnsSkinActor.draw(null, RR, who === 'brady' || who === this.player ? 'player' : who && who.type, ch, null, 0.6) || RR.skin(model.geo, ch.bones, ch.nb, null, ch.face, 0.6));
+    R.baking = true;   // (the portrait is close up: modelled characters draw their full mesh, never the far one)
+    try {
+      R.portrait({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, env, BURNS_ATLAS.T, [0.16, 0.1, 0.24], headY, RR => BurnsSkinActor.draw(null, RR, who === 'brady' || who === this.player ? 'player' : who && who.type, ch, null, 0.6) || RR.skin(model.geo, ch.bones, ch.nb, null, ch.face, 0.6));
+    } finally { R.baking = false; }
     this.portraitFrame = this.frameN;   // the dialogue box copies it over anything drawn under the box
   }
   /* ---------- pause + results ---------- */
@@ -16399,7 +16402,7 @@ const MOTTY_CAMPAIGN = [
     story: 'Motty-O: "I need someone to continue my legacy." Riley-O takes the reins.' },
   { id: 3, title: 'Megan-O at Home', featured: 'megan', where: 'Riley-O and Megan-O\'s house in Kentucky', ride: 'the Suburban', col: '#8a4ad8',
     story: 'William-O and Tucker-O keep climbing on Riley-O mid-swing, so he drives the boys home to Megan-O.' },
-  { id: 4, title: 'TT-O in Saratoga', featured: 'tt', where: 'Saratoga and the Saratoga Ballet Society', ride: 'her boat, fetched from Lake George', col: '#ff6ab0',
+  { id: 4, title: 'TT-O at Lake George', featured: 'tt', where: 'Her summer house on Lake George and the Lake George Ballet Society', ride: 'her boat, fetched from the marina', col: '#ff6ab0',
     story: 'Megan-O finally goes out with her friends and hands the boys to TT-O.' },
   { id: 5, title: 'Livie-O\'s Homestead', featured: 'livie', where: 'Livie-O\'s homestead in North Carolina', ride: 'the Magic Carpet of Optimism', col: '#4aa83a',
     story: 'Livie-O says the pizza needs fresher ingredients, and takes everyone to her farm.' },
@@ -18421,16 +18424,20 @@ const MOTTY_MODEL = {
   extent(f, nv) { let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = 0; i < nv; i++) for (let c = 0; c < 3; c++) { const v = f[i * 8 + c]; if (v < lo[c]) lo[c] = v; if (v > hi[c]) hi[c] = v; } return Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1; },
   lodGeo(A) {
     const G = A.geo, f = new Float32Array(G.data), u8 = new Uint8Array(G.data), u16 = new Uint16Array(G.data), nv = G.nv, idx = G.idx, cell = this.extent(f, nv) * 0.025;   // (about half the triangles; the grid in the mesh's own units)
-    const rep = new Uint16Array(nv), map = new Map();
+    const rep = new Uint16Array(nv), map = new Map(), pmap = new Map(), data = G.data.slice(0), fo = new Float32Array(data);
+    // (both sides of a texture seam keep their own vertex, for their own texture, but move to ONE shared point: otherwise
+    //  each side collapses on its own and the seams open into cracks, worst on the most-seamed model, TT-O's)
     for (let i = 0; i < nv; i++) {
       const o = i * 32, j = u8[o + 24 + (u8[o + 28] >= u8[o + 29] && u8[o + 28] >= u8[o + 30] ? 0 : u8[o + 29] >= u8[o + 30] ? 1 : 2)];
-      const key = Math.round(f[i * 8] / cell) + ',' + Math.round(f[i * 8 + 1] / cell) + ',' + Math.round(f[i * 8 + 2] / cell) + ',' + j + ',' + (u16[i * 16 + 10] >> 10) + ',' + (u16[i * 16 + 11] >> 10);   // (and never across texture islands)
-      let r = map.get(key); if (r === undefined) { r = i; map.set(key, r); } rep[i] = r;
+      const pkey = Math.round(f[i * 8] / cell) + ',' + Math.round(f[i * 8 + 1] / cell) + ',' + Math.round(f[i * 8 + 2] / cell) + ',' + j;
+      let pr = pmap.get(pkey); if (pr === undefined) { pr = i; pmap.set(pkey, pr); }
+      const key = pkey + ',' + (u16[i * 16 + 10] >> 10) + ',' + (u16[i * 16 + 11] >> 10);   // (and never across texture islands)
+      let r = map.get(key); if (r === undefined) { r = i; map.set(key, r); fo[i * 8] = f[pr * 8]; fo[i * 8 + 1] = f[pr * 8 + 1]; fo[i * 8 + 2] = f[pr * 8 + 2]; } rep[i] = r;
     }
     const out = new Uint16Array(idx.length); let n = 0;
     for (let k = 0; k + 2 < G.count; k += 3) { const a = rep[idx[k]], b = rep[idx[k + 1]], c = rep[idx[k + 2]]; if (a === b || b === c || a === c) continue; out[n++] = a; out[n++] = b; out[n++] = c; }
     if (n > G.count * 0.8) return null;
-    return { data: G.data, idx: out.slice(0, n), count: n, nv, stride: 32, weighted: true, bounds: G.bounds, vbo: null, ibo: null, gen: -1 };
+    return { data, idx: out.slice(0, n), count: n, nv, stride: 32, weighted: true, bounds: G.bounds, vbo: null, ibo: null, gen: -1 };
   },
   // the modelled character a code-built body stands for (MottyCast.spec stamps spec.mottyId; the Count's is 'grabber')
   idOf(model) { const sp = model && model.spec, id = sp && sp.mottyId; return id && MOTTY_MODELS[id] ? id : null; },
@@ -18491,7 +18498,7 @@ for (const id in MOTTY_MODELS) BURNS_SKINACTOR.FILES[id] = id;
   // while the character holds something
   P.draw = function (R, tint, rim) {
     const ch0 = this._ch, A = this.asset, sc = Game.scene, cam = sc && sc.cam, pl = sc && sc.player;
-    if (MOTTY_MODELS[this.kind] && A.lodGeo && cam && ch0 && !(pl && pl.ch === ch0) && ((ch0.x - cam.x) * (ch0.x - cam.x) + (ch0.z - cam.z) * (ch0.z - cam.z)) > MOTTY_MODEL.LOD_NEAR_D2) {
+    if (MOTTY_MODELS[this.kind] && A.lodGeo && cam && ch0 && !R.baking && !(pl && pl.ch === ch0) && ((ch0.x - cam.x) * (ch0.x - cam.x) + (ch0.z - cam.z) * (ch0.z - cam.z)) > MOTTY_MODEL.LOD_NEAR_D2) {
       const S = this.S;   // (another character beyond 5 m: the lower-detail mesh)
       if (R.pass === 'shadow') R.skinW(A.lodGeo, S.palette, S.nb, null, 0, 0);
       else { R.skinW(A.lodGeo, S.palette, S.nb, tint || S.tint, S.face, rim === undefined ? 0.35 : rim); BurnsSkinActor.drawn++; }
@@ -19768,7 +19775,9 @@ const MottyTitleArt = {
     if (!src || typeof Image === 'undefined') { this.failed = true; return; }
     const im = new Image(); this.img = im;
     im.onload = () => { if (im.decode) im.decode().then(() => this.done(), () => this.done()); else this.done(); };
-    im.onerror = () => { this.failed = true; };
+    // a picture that fails to arrive (a dropped connection, the site briefly away) is asked for again a few times
+    // before the title settles for its 3D backdrop: one hiccup must not cost the porch picture for the whole visit
+    im.onerror = () => { this.img = null; this.tries = (this.tries || 0) + 1; if (this.tries >= 6) { this.failed = true; return; } setTimeout(() => this.load(), 1500 * this.tries); };
     im.src = src;
   },
   // the picture is ready: make its blurred copy
@@ -19786,12 +19795,19 @@ const MottyTitleArt = {
   },
   // shown on the title: loaded, and the phone held sideways. (While the title is being built the page is too busy
   // for the load event, so a picture that has quietly arrived counts too.)
-  use() { if (!this.ok && this.img && this.img.complete && this.img.naturalWidth) this.done(); return this.ok && Game.cssW > Game.cssH; },
+  // Held upright it shows too (9 Dec 2026): Brady saw the old 3D title on an upright phone and wanted the picture back.
+  use() { if (!this.ok && this.img && this.img.complete && this.img.naturalWidth) this.done(); return this.ok; },
   // where the picture goes. side: it covers the screen and the buttons stand in the garage and snow at the right.
   // Otherwise (a 16:9 phone, an iPad) the lettering and the family must both stay whole, so the picture may stop
   // short of the bottom (the snow carries on below it) and the buttons stand in a row along the bottom.
   fit(W, H, S) {
-    const P = this, cover = Math.max(H / P.PH, W / P.PW), at = s => Math.min(0, Math.max(W - P.PW * s, -P.LEFT * s));
+    const P = this;
+    // upright: the lettering and the whole family across the width, in the upper part; the buttons stack below it
+    if (H > W) {
+      const s = W / (P.FAMILY_R - P.LEFT + 70), h = P.PH * s, y = Math.max(S.t + 16, Math.min(H * 0.16, H - S.b - h - 330));
+      return { s, x: -(P.LEFT - 35) * s, y, w: P.PW * s, h, side: false, portrait: true };
+    }
+    const cover = Math.max(H / P.PH, W / P.PW), at = s => Math.min(0, Math.max(W - P.PW * s, -P.LEFT * s));
     let s = cover, x = at(s);
     const room = W - S.r - (x + P.FAMILY_R * s) - 12;
     if (room >= 168) return { s, x, y: Math.min(0, Math.max(H - P.PH * s, -24 * s)), w: P.PW * s, h: P.PH * s, side: true, room };
@@ -19802,6 +19818,17 @@ const MottyTitleArt = {
   draw(ctx, W, H, F, soft, alpha) {
     const im = soft && this.soft ? this.soft : this.img; if (!im) return;
     ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    if (F.portrait) {
+      // the whole screen: the blurred picture, a little darker, then the picture itself in its band
+      const bg = this.soft || this.img, c = Math.max(W / this.PW, H / this.PH);
+      ctx.drawImage(bg, (W - this.PW * c) * 0.45, (H - this.PH * c) / 2, this.PW * c, this.PH * c);
+      ctx.fillStyle = 'rgba(16,24,70,0.28)'; ctx.fillRect(0, 0, W, H);
+      if (!soft) {
+        ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(F.x, F.y + 6, F.w, F.h);
+        ctx.drawImage(this.img, F.x, F.y, F.w, F.h);
+      }
+      ctx.restore(); return;
+    }
     ctx.drawImage(im, F.x, F.y, F.w, F.h);
     const below = H - (F.y + F.h);
     if (below > 0.5) {
@@ -19881,7 +19908,11 @@ class MottyTitleScene extends BurnsPlayScene {
   buildArtMenu(W, H, S) {
     const A = MottyTitleArt, F = this.artFrame = A.fit(W, H, S), [play, worlds, chars, sets] = this.mainItems(), list = [];
     const btn = (m, x, y, w, h, max) => list.push({ x, y, w, h, label: m[0], primary: !!m[2], size: Math.round(Math.max(12, Math.min(max, (w - 20) / (m[0].length * 0.8)))), fn: m[1] });
-    if (F.side) {
+    if (F.portrait) {
+      // upright: a column under the picture
+      const w = Math.min(280, W * 0.76), x = (W - w) / 2; let y = Math.min(F.y + F.h + 30, H - S.b - 16 - (58 + 64 + 64 + 60));
+      btn(play, x, y, w, 58, 22); y += 68; btn(worlds, x, y, w, 54, 19); y += 64; btn(chars, x, y, w, 54, 19); y += 64; btn(sets, x, y, w, 50, 17);
+    } else if (F.side) {
       // a column in the garage and the snow at the right
       const R = W - S.r, w = Math.min(240, F.room), x = R - w; let y = H - S.b - 22 - (58 + 54 + 54 + 50 + 30);
       btn(play, x, y, w, 58, 22); y += 68; btn(worlds, x, y, w, 54, 19); y += 64; btn(chars, x, y, w, 54, 19); y += 64; btn(sets, x, y, w, 50, 17);
@@ -21025,10 +21056,10 @@ const MOTTY_PRESENT_IDEAS = {
   4: [
     ['w4_bookwork', 'A Mountain of Bookwork', 'To: TT-O. From: Mott Stables. Sorry. More is coming.'],
     ['w4_pointe', 'Pink Pointe Shoes', 'To: TT-O. From: Motty-O. Break a leg. Not literally.'],
-    ['w4_tutu', 'A Swan Lake Tutu', 'To: TT-O. From: the Saratoga Ballet Society. Feathers everywhere.'],
+    ['w4_tutu', 'A Swan Lake Tutu', 'To: TT-O. From: the Lake George Ballet Society. Feathers everywhere.'],
     ['w4_basil', 'A Big Bunch of Basil', 'To: TT-O. From: Livie-O. For the pesto. I grew it in my bathtub. I wasn\'t using it.'],
     ['w4_peel', 'A Pizza Peel', 'To: TT-O. From: the family. More pesto pizza, please.'],
-    ['w4_pass', 'A Lake George Parking Pass', 'To: TT-O. From: Riley-O. You live on a lake. Just saying.'],
+    ['w4_pass', 'A Marina Parking Pass', 'To: TT-O. From: Riley-O. You have a dock. Just saying.'],
     ['w4_calculator', 'A Calculator with Big Buttons', 'To: TT-O. From: Motty-O. For the bookwork. All of it.'],
     ['w4_trays', 'Colour-Coded In-Trays', 'To: TT-O. From: Erma-O. Receipts go in the green one.'],
     ['w4_roses', 'Opening Night Roses', 'To: TT-O. From: everyone in the front row.'],
@@ -45991,21 +46022,21 @@ const MOTTY_W4_GIFTS = [
   { id: 'w4q_trophy', where: 'quest', quest: 'contest', name: 'A Plastic Dance-Off Trophy', tag: 'To: the best dancer on Main Street. From: the Main Street Dance-Off. It\'s plastic. It\'s perfect.' },
   { id: 'w4q_mirror', where: 'quest', quest: 'lesson', name: 'A Mirror That Says Nice Things', tag: 'To: Count Unwrappula. From: TT-O. Lovely plie. (We think.)' },
   { id: 'w4q_slipper', where: 'quest', quest: 'slipper', name: 'The Other Ballet Slipper', tag: 'To: Little Posy. From: a very good nose. It was under the bench.' },
-  { id: 'w4q_horn', where: 'quest', quest: 'horn', name: 'A Horn That Honks Back', tag: 'To: TT-O\'s boat. From: the boat on the other lake. HONK.' },
+  { id: 'w4q_horn', where: 'quest', quest: 'horn', name: 'A Horn That Honks Back', tag: 'To: TT-O\'s boat. From: the boat across the lake. HONK.' },
   { id: 'w4c_wig', where: 'chase', name: 'A Judge\'s Wig (Slightly Counted)', tag: 'To: TT-O. From: Count Unwrappula (dropped it). Ten out of ten. Ah-ah-ah!' },
   { id: 'w4c_feather', where: 'chase', name: 'One Swan Feather', tag: 'To: William-O. From: the prize table. Rescued in the wings.' },
   { id: 'w4c_tiara', where: 'chase', name: 'A Tiara for the Lead', tag: 'To: TT-O. From: the prize table. You earned it.' }
 ];
 const MOTTY_W4_QUEST_GIFTS = [
-  { id: 'w4q_boat', mission: 'boat', name: 'A Boat at Home (at Last)', tag: 'To: TT-O. From: Lake George. We\'ll miss it. Not really.' },
-  { id: 'w4q_star', mission: 'train', name: 'A Gold Star on the Challenge Board', tag: 'To: TT-O. From: the Saratoga Ballet Society. Three out of three.' },
+  { id: 'w4q_boat', mission: 'boat', name: 'A Boat at Home (at Last)', tag: 'To: TT-O. From: the marina. We\'ll miss it. Not really.' },
+  { id: 'w4q_star', mission: 'train', name: 'A Gold Star on the Challenge Board', tag: 'To: TT-O. From: the Lake George Ballet Society. Three out of three.' },
   { id: 'w4q_prizes', mission: 'count', name: 'The Prize Table (All of It)', tag: 'To: the Gala. From: TT-O, the boys and a slice of pesto pizza.' }
 ];
 // the three secrets (the engine's photo pickups)
 const MOTTY_W4_SECRETS = [
   { id: 'w4s_garden', name: 'Buried in TT-O\'s flower bed', x: -27.4, z: 1.4, sniff: true },  // Daisy-O sniffs it; anyone follows the paw prints and DIGs
   { id: 'w4s_wings', name: 'Up in the wings', x: 70.6, z: -24.4, y: 0.42 },                  // the east wing behind the curtain leg
-  { id: 'w4s_boathouse', name: 'On the boathouse roof at Lake George', x: 100.2, z: -36.6, y: 2.0 }   // a hop from the stack of crates
+  { id: 'w4s_boathouse', name: 'On the boathouse roof at the marina', x: 100.2, z: -36.6, y: 2.0 }   // a hop from the stack of crates
 ];
 // album stickers (bible §4a.3)
 const MOTTY_W4_ALBUM = [
@@ -46357,7 +46388,7 @@ MOTTY_W4.buildLake = function (api) {
   // the lake's far shore: wooded hills across the water
   api.mesh(-36, -80, m => { m.lo = true; const R = W.rng(9); for (let i = 0; i < 14; i++) { m.color(i % 2 ? '#4a7a4a' : '#3e6e44'); m.ellipsoid(-60 + i * 9 + R() * 4, -3, R() * 4, 9 + R() * 4, 7 + R() * 4, 6, { seg: 8, rings: 4 }); } m.lo = false; return {}; });
   // a mooring post and the sign while the boat is away; a small swan family on the water
-  api.sign('TT-O\'S BOAT\n(KEPT AT LAKE GEORGE)', Dk.x + 2.2, L.z + 1.1, { y: 0.9, h: 0.46, maxW: 2.0, style: { bg: '#ffffff', fg: '#ff6ab0', size: 28, border: '#ff6ab0' } });
+  api.sign('TT-O\'S BOAT\n(KEPT AT THE MARINA)', Dk.x + 2.2, L.z + 1.1, { y: 0.9, h: 0.46, maxW: 2.0, style: { bg: '#ffffff', fg: '#ff6ab0', size: 28, border: '#ff6ab0' } });
   W.ownGroup(api, () => {
     W.swans = [0, 1, 2].map(i => { const mv = api.mover(m => { const s = i ? 0.55 : 1; m.color('#ffffff').shine(1); m.ellipsoid(0, 0.18 * s, 0, 0.3 * s, 0.18 * s, 0.45 * s, { seg: 10, rings: 6 }); m.limb(0, 0.25 * s, 0.3 * s, 0, 0.75 * s, 0.38 * s, 0.07 * s, 0.05 * s, { seg: 6 }); m.ball(0, 0.78 * s, 0.44 * s, 0.09 * s, { seg: 8, rings: 5 }); m.color('#ff8a1a'); m.ellipsoid(0, 0.76 * s, 0.56 * s, 0.03 * s, 0.025 * s, 0.07 * s, { seg: 6, rings: 3 }); m.shine(0); return { cols: [] }; }, { noAO: true }); mv.noCollide = true; mv.y = 0.02; return mv; });
   });
@@ -46410,7 +46441,7 @@ MOTTY_W4.buildStreet = function (api) {
   api.sign('MAIN STREET DANCE-OFF', G.x, G.z + 4.2, { y: 0.9, h: 0.36, maxW: 2.6, style: { bg: '#ffd23a', fg: '#e8364a', size: 32, border: '#e8364a' } });
   // the street sign and the way to Lake George at the east end
   api.sign('MAIN STREET', -16, z0 - 2.6, { y: 2.2, h: 0.3, maxW: 1.6, style: { bg: '#2e6a4a', fg: '#ffffff', size: 30 } });
-  api.sign('LAKE GEORGE\n(YES, A DIFFERENT LAKE)', 108.6, z0 - 3.0, { y: 1.1, h: 0.6, maxW: 2.6, style: { bg: '#3a7ad8', fg: '#ffffff', size: 28 } });
+  api.sign('THE MARINA\n(SAME LAKE, FAR END)', 108.6, z0 - 3.0, { y: 1.1, h: 0.6, maxW: 2.6, style: { bg: '#3a7ad8', fg: '#ffffff', size: 28 } });
   // the hedge round the town, far hills
   const Hd = W.hedge, hedge = (x0, zz0, x1, zz1) => { const L = Math.hypot(x1 - x0, zz1 - zz0), yaw = Math.atan2(x1 - x0, zz1 - zz0); api.mesh((x0 + x1) / 2, (zz0 + zz1) / 2, m => { m.lo = true; for (let s = -L / 2 + 0.8; s < L / 2; s += 1.6) { m.color(Math.floor(s * 3) % 2 ? '#3a8a3a' : '#327a34'); m.ball(0, 1.0, s, 1.25, { seg: 6, rings: 4 }); } m.lo = false; return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.0, hz: L / 2, y0: 0, y1: 2.4 }] }; }, { yaw }); };
   hedge(Hd.x0, Hd.z1, Hd.x1, Hd.z1); hedge(Hd.x0, W.lake.z + 1.2, Hd.x0, Hd.z1); hedge(Hd.x1, -34, Hd.x1, Hd.z1); hedge(W.lake.x1 + 0.6, Hd.z0, 60, Hd.z0);
@@ -46452,7 +46483,7 @@ MOTTY_W4.buildSociety = function (api) {
   });
   // the portico: four white columns and a step; the big sign
   api.mesh(Sd.x, So.z1 + 1.6, m => { m.color(C.socTrim).shine(1); for (const sx of [-2.6, -1.0, 1.0, 2.6]) { m.roundCyl(sx, 0, 0.6, 0.22, 3.9, 0.05); m.roundBox(sx, 3.95, 0.6, 0.6, 0.15, 0.6, 0.03); } m.roundBox(0, 4.15, 0.3, 6.4, 0.3, 2.0, 0.05); m.color('#e8dcd0'); m.roundBox(0, 0.06, 0.2, 6.4, 0.12, 2.6, 0.03); m.shine(0); return { cols: [-2.6, -1.0, 1.0, 2.6].map(sx => ({ t: 'cyl', x: sx, z: 0.6, r: 0.24, y0: 0, y1: 4 })) }; });
-  api.sign('SARATOGA BALLET SOCIETY', Sd.x + 13, So.z1 + 0.16, { y: 3.3, h: 0.95, post: false, maxW: 10, style: { bg: '#ffffff', fg: '#c84a7a', size: 56, border: '#c84a7a' } });
+  api.sign('LAKE GEORGE BALLET SOCIETY', Sd.x + 13, So.z1 + 0.16, { y: 3.3, h: 0.95, post: false, maxW: 10, style: { bg: '#ffffff', fg: '#c84a7a', size: 56, border: '#c84a7a' } });
   for (const x of [Sd.x - 4.4, Sd.x + 4.4]) api.mesh(x, So.z1 + 0.6, m => { m.color('#ffffff').shine(1); m.lathe([[0, 0], [0.4, 0], [0.45, 0.6], [0.5, 0.62]], { seg: 12 }); m.color('#3a8a3a'); m.ball(0, 0.85, 0, 0.42, { seg: 8, rings: 5 }); m.color('#ff8ac8'); for (let i = 0; i < 5; i++) m.ball(Math.cos(i * 1.3) * 0.26, 1.0, Math.sin(i * 1.3) * 0.26, 0.1, { seg: 6, rings: 4 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.5, y0: 0, y1: 0.9 }] }; });
   /* -- the lobby: the box-office desk (with the fax machine), the challenge board, the refreshment table, the ribbon wall -- */
   W.boxOffice = [37.6, -5.4];
@@ -46533,8 +46564,8 @@ MOTTY_W4.buildLakeGeorge = function (api) {
   // the boathouse (the secret is on its roof: a hop from the crates), the shuttle-sized parking
   api.mesh(98.6, -31.2, m => { m.color('#c8643a').shine(1); m.roundBox(0, 1.0, 0, 3.2, 2.0, 3.0, 0.05); m.color('#ffffff'); m.roundBox(0, 0.9, 1.52, 1.4, 1.8, 0.05, 0.03); m.color('#5a3a2a').shine(2); m.roundBox(0, 2.05, 0, 3.6, 0.12, 3.4, 0.03); m.shine(0); return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.6, hz: 1.5, y0: 0, y1: 2.1 }] }; });
   api.mesh(101.4, -31.0, m => { m.color('#c8a070'); m.roundBox(0, 0.35, 0, 0.8, 0.7, 0.8, 0.03); m.roundBox(0.1, 1.05, -0.1, 0.7, 0.7, 0.7, 0.03); m.color('#8a6a40'); m.roundBox(0, 0.36, 0.41, 0.6, 0.06, 0.01, 0.005); return { cols: [{ t: 'box', x: 0, z: 0, hx: 0.4, hz: 0.4, y0: 0, y1: 0.7 }, { t: 'box', x: 0.1, z: -0.1, hx: 0.35, hz: 0.35, y0: 0, y1: 1.4 }] }; });
-  api.sign('LAKE GEORGE', D.x - 2.6, -34.2, { y: 1.2, h: 0.4, maxW: 2.0, style: { bg: '#3a7ad8', fg: '#ffffff', size: 36 } });
-  api.sign('NOT THE LAKE\nTT-O LIVES ON', D.x + 2.8, -34.2, { y: 0.9, h: 0.42, maxW: 1.8, style: { bg: '#ffffff', fg: '#3a7ad8', size: 26, border: '#3a7ad8' } });
+  api.sign('THE MARINA', D.x - 2.6, -34.2, { y: 1.2, h: 0.4, maxW: 2.0, style: { bg: '#3a7ad8', fg: '#ffffff', size: 36 } });
+  api.sign('NOT THE DOCK\nTT-O HAS', D.x + 2.8, -34.2, { y: 0.9, h: 0.42, maxW: 1.8, style: { bg: '#ffffff', fg: '#3a7ad8', size: 26, border: '#3a7ad8' } });
   // her boat, moored here until the run home (a stand-in model; the ride itself waits at home afterwards)
   W.ownGroup(api, () => {
     W.lgBoat = api.mover(m => { m.color('#f6f6f2').shine(2); m.ellipsoid(0, 0.25, 0, 0.75, 0.32, 1.6, { seg: 12, rings: 6, phi1: Math.PI / 2 }); m.color('#ff6ab0'); m.roundBox(0, 0.28, 0, 1.52, 0.06, 2.6, 0.03); m.color('#cfe8ff', 0.2); m.push(); m.tf(0, 0.55, 0.3, 0, -0.5); m.roundBox(0, 0, 0, 1.0, 0.4, 0.04, 0.02); m.pop(); m.emissive(0); m.color('#ffffff'); m.roundBox(0, 0.42, -0.5, 0.9, 0.2, 0.7, 0.06); m.shine(0); return { cols: [] }; }, { noAO: true });
@@ -46671,11 +46702,11 @@ BurnsBehaviors.register('w4cast', {
 
 /* ---------------- the cast ---------------- */
 MOTTY_W4.CHAT = {
-  tt: ['I have to do bookwork.', 'Plie... and stretch...', 'Where are the boys?', 'I just got back from dance class and I need to do bookwork.', 'Vitamins first. All of them. Then coffee.', 'Saratoga Sunrise, from the tin. Lots of cream. Lots of sugar.'],
+  tt: ['I have to do bookwork.', 'Plie... and stretch...', 'Where are the boys?', 'I just got back from dance class and I need to do bookwork.', 'Vitamins first. All of them. Then coffee.', 'Lake George Sunrise, from the tin. Lots of cream. Lots of sugar.'],
   william: ['Peenosh!', 'I can do a pirouette! Watch!', 'Is it bedtime? NO.'],
   tucker: ['Peenosh!', 'Spin! Spin!', 'Hee hee!'],
   megan: ['A whole night out. I forgot what that was like.'],
-  motty: ['Good morning.', 'Where\'s the boat?', 'Well... | Pretty good.'], erma: ['Wipe your feet.', 'Those boys need a nap.', 'Boss said those boys got to nap.'], riley: ['You live on a lake, Mom.'],
+  motty: ['Good morning.', 'Where\'s the boat?', 'Well... | Pretty good.'], erma: ['Wipe your feet.', 'Those boys need a nap.', 'Boss said those boys got to nap.'], riley: ['You have a dock, Mom.'],
   brady: ['Tutus are just jockey silks. For legs.', 'I brought my own coffee. I\'m a little obsessed.', 'The first racetrack was straight. They curved it to get the hats back.'], chinka: ['These slippers are SO cute.'], livie: ['My deodorant is a rock. Want a sniff?', 'These beads are clay. This one might be breakfast.', 'My nail brush has retired. I\'m honoring its service.',
     'The last time I used shampoo, that little oak was an acorn.'],
   daisy: ['*sniff sniff*', 'Woof!'], winston: ['Woof woof!', '*sneeze*']
@@ -46875,7 +46906,7 @@ MOTTY_W4.intro = function (g) {
     { music: 'burns_hub' },
     { fade: 'in', dur: 0.8 },
     { crane: { from: cam(10, 18, 44, -14, 1, 8, 0.9), to: cam(gx + 7, 5.5, 18, gx, 1.4, 4, 0.82), dur: 4.2 } },
-    { banner: ['THE NEXT MORNING, IN SARATOGA...', 'TT-O has the boys. Megan-O is still out.', { col: '#ffc8e4' }] },
+    { banner: ['THE NEXT MORNING, AT LAKE GEORGE...', 'TT-O has the boys. Megan-O is still out.', { col: '#ffc8e4' }] },
     { do: gg => { W.go(gg, 'william', [[gx + 0.9, gz + 1.0]], { speed: 2.6, anim: 'run', face: Math.PI }); W.go(gg, 'tucker', [[gx + 1.8, gz + 1.4]], { speed: 2.0, anim: 'run', face: Math.PI }); W.go(gg, 'tt', [[gx, gz - 1.2]], { speed: 1.6, face: 0 }); } },
     { cam: cam(gx + 4.6, 2.6, gz + 7.6, gx + 0.4, 1.2, gz + 0.6, 0.8) },
     { until: (gg, c) => W.arrived(gg, ['william', 'tucker', 'tt']) || c.t > 6 },
@@ -47019,11 +47050,11 @@ const MOTTY_W4_MISSIONS = [
   { id: 'bookwork', name: 'Bookwork, Round One', short: 'Sort the mountain at TT-O\'s desk', type: 'custom', start: 'auto', tokenDirect: true,
     unlock: g => !!MOTTY_W4.flags.introDone, desc: 'TT-O has to do bookwork. Receipts, feed bills, vet bills and entry forms for Mott Stables. A mountain of them.', hint: 'The desk is in the study, the front room on the right',
     next: g => ({ x: MOTTY_W4.bk1Def.at.x, z: MOTTY_W4.bk1Def.at.z, y: 1.0, label: 'The bookwork desk' }) },
-  { id: 'boat', name: 'Fetch the Boat', short: 'Bring TT-O\'s boat home from Lake George', type: 'custom', start: 'auto', tokenDirect: true, requires: ['bookwork'],
-    desc: 'TT-O lives on a lake. TT-O keeps her boat on a different lake. Walk to Lake George and drive it home across the water.', hint: 'Lake George is at the far east end of Main Street, then north',
-    next: g => ({ x: MOTTY_W4.boatDef.at.x, z: MOTTY_W4.boatDef.at.z, y: 1.0, label: 'Lake George' }) },
+  { id: 'boat', name: 'Fetch the Boat', short: 'Bring TT-O\'s boat home from the marina', type: 'custom', start: 'auto', tokenDirect: true, requires: ['bookwork'],
+    desc: 'TT-O has her own dock. TT-O keeps her boat at the marina, at the far end of the lake. Walk to the marina and drive it home across the water.', hint: 'The marina is at the far east end of Main Street, then north',
+    next: g => ({ x: MOTTY_W4.boatDef.at.x, z: MOTTY_W4.boatDef.at.z, y: 1.0, label: 'The marina' }) },
   { id: 'train', name: 'Train at the Society', short: 'Warm up, then the challenge board', type: 'custom', count: 5, start: 'auto', tokenDirect: true, requires: ['boat'], progressLabel: 'TRAINING',
-    desc: 'The Saratoga Ballet Society. Warm up at the barre, then climb the challenge board: plies, pirouettes and the leap. (If the bookwork lets her.)', hint: 'The Society is the pink building at the east end of Main Street',
+    desc: 'The Lake George Ballet Society. Warm up at the barre, then climb the challenge board: plies, pirouettes and the leap. (If the bookwork lets her.)', hint: 'The Society is the pink building at the east end of Main Street',
     next: g => MOTTY_W4.nextTrain(g) },
   { id: 'audition', name: 'The Audition', short: 'Audition for the lead', type: 'custom', count: 2, start: 'auto', tokenDirect: true, requires: ['train'], progressLabel: 'AUDITION',
     desc: 'Auditions for the lead in the Swan Lake Gala. The judges are waiting in the theatre. One of them is wearing a wig.', hint: 'The theatre is the east half of the Society',
@@ -47100,18 +47131,18 @@ MOTTY_W4.buildMain = function (api, g) {
     .filter(e => !(e.at > 150 && e.at < 200) && !(e.at > 330 && e.at < 380));
   ev = ev.concat([
     { at: 30, kind: 'say', who: 'william', text: 'A BOAT! We have a BOAT now!' },
-    { at: 70, kind: 'say', who: 'driver', text: 'Lake George to Saratoga Lake. Nobody ask why.' },
+    { at: 70, kind: 'say', who: 'driver', text: 'The marina to our own dock. Nobody ask why.' },
     { at: 120, kind: 'sign', text: 'KAYAKERS AHEAD: WAVE!', side: 'left', style: { bg: '#ffd23a', fg: '#e8364a', size: 40, border: '#ffffff' } },
     { at: 172, kind: 'stop', label: 'THE KAYAKERS', sign: 'HELLO!', prompt: 'WAVE AT THE KAYAKERS!', col: '#ff8a1a', side: 'left', dur: 2.6,
       say: [['driver', 'Hello, kayakers! Lovely day!'], ['william', 'HELLO KAYAKERS!'], ['tucker', 'Hiii!']] },
     { at: 300, kind: 'sign', text: 'BIG WAKE AHEAD!', side: 'right', style: { bg: '#3a7ad8', fg: '#ffffff', size: 40, border: '#ffffff' } },
     { at: 340, kind: 'say', who: 'tucker', text: 'WHEEE!' },
-    { at: 420, kind: 'say', who: 'william', text: 'Why do you keep your boat on a DIFFERENT lake?' },
+    { at: 420, kind: 'say', who: 'william', text: 'Why do you keep your boat at the MARINA?' },
     { at: 434, kind: 'say', who: 'driver', text: '...Good question, William-O.' }
   ]);
   W.wakeAt = [345];
   W.boatDef = MottyDriveKit.add(api, {
-    id: 'w4_boat', ribbon: 'w4_boat', title: 'HOME ACROSS THE WATER', sub: 'TT-O\'s boat, Lake George to Saratoga Lake. Don\'t ask why.', verb: 'DRIVE', sign: 'TT-O\'S BOAT', color: '#3a7ad8',
+    id: 'w4_boat', ribbon: 'w4_boat', title: 'HOME ACROSS THE WATER', sub: 'TT-O\'s boat, from the marina to her own dock. Don\'t ask why.', verb: 'DRIVE', sign: 'TT-O\'S BOAT', color: '#3a7ad8',
     at: { x: W.lgDock.x, z: -36.2 }, vehicle: 'boat', scenery: lake, stage: W.driveStage, length: 520, speed: 11, lanes: 3, startLane: 1,
     when: gg => M().state('boat') === 'active',
     driver: { actor: 'w4_tt', cast: 'tt' },
@@ -47119,14 +47150,14 @@ MOTTY_W4.buildMain = function (api, g) {
       { actor: 'w4_william', cast: 'william', seat: 'rearL', lines: { pickup: ['A STAR!', 'Got it!'], bump: ['Bonk!', 'Again!'], idle: ['Are we there yet?', 'I see a DUCK!', 'Faster!'], cheer: ['Yay!'], arrive: ['HOME!'] } },
       { actor: 'w4_tucker', cast: 'tucker', seat: 'rearR', lines: { pickup: ['Star!'], bump: ['Uh-oh!'], idle: ['Boat! BOAT!', 'Splash?', 'Duck!'], cheer: ['Yay!'] } }
     ],
-    driverLines: { bump: ['Oops! Sorry, buoy!', 'That log was not there yesterday.'], arrive: ['Home! Our very own lake!'], idle: ['Life jackets on, boys!'] },
+    driverLines: { bump: ['Oops! Sorry, buoy!', 'That log was not there yesterday.'], arrive: ['Home! Our very own dock!'], idle: ['Life jackets on, boys!'] },
     events: ev, pickupName: 'stars',
-    destination: { label: 'SARATOGA LAKE', sign: 'SARATOGA LAKE', kind: 'arch', col: '#ff6ab0', word: 'HOME! (ON THE RIGHT LAKE.)' },
+    destination: { label: 'TT-O\'S DOCK', sign: 'TT-O\'S DOCK', kind: 'arch', col: '#ff6ab0', word: 'HOME! (AT THE RIGHT DOCK.)' },
     lines: { gold: 'CAPTAIN TT-O!', silver: 'SMOOTH SAILING!', bronze: 'THE BOAT IS HOME!' },
     hint: 'Touch the left or right side of the screen to move over. Go for the stars, steer round the buoys and logs. Tap WAVE for the kayakers.',
     onStart(gg) { W.wake = null; W.boatDef.leave = null; },
     onFinish(gg) { W.boatDef.leave = { x: W.homeDock.x, z: -34.8, yaw: Math.PI }; if (gg.missions.state('boat') === 'active') gg.missions.complete('boat'); },
-    onExit(gg) { W.wake = null; W.afterJob(gg); if (gg.missions.isDone('boat') && !gg.flag('boatHome')) { gg.flag('boatHome', true); gg.banner('THE BOAT IS HOME', 'Next: the Saratoga Ballet Society. (If the bookwork lets her.)', { col: '#ffc8e4', big: true, kind: 'done' }); } }
+    onExit(gg) { W.wake = null; W.afterJob(gg); if (gg.missions.isDone('boat') && !gg.flag('boatHome')) { gg.flag('boatHome', true); gg.banner('THE BOAT IS HOME', 'Next: the Lake George Ballet Society. (If the bookwork lets her.)', { col: '#ffc8e4', big: true, kind: 'done' }); } }
   });
 
   /* ---- BOOKWORK, ROUND TWO: the fax machine in the lobby (catch the pages as they fly out) ---- */
@@ -47375,7 +47406,7 @@ MOTTY_W4.nextMorning = function (g) {
     { fade: 'out', dur: 0.6 },
     { do: gg => { W.todWant = 1; gg.tod = 1; W.placeHome(gg); } },
     { fade: 'in', dur: 0.6 }
-  ], gg => { gg.banner('THE NEXT MORNING...', 'First: fetch the boat. It is at Lake George. (Of course it is.)', { col: '#ffc8e4', big: true }); });
+  ], gg => { gg.banner('THE NEXT MORNING...', 'First: fetch the boat. It is at the marina. (Of course it is.)', { col: '#ffc8e4', big: true }); });
 };
 MOTTY_W4.nextTrain = function (g) {
   const W = MOTTY_W4;
@@ -47440,9 +47471,9 @@ MOTTY_W4.paperPlane = function (g) {
 
 /* ---------------- talking to the family ---------------- */
 MOTTY_W4.LAKE_LINES = {
-  motty: ['So the boat is home. Good.', 'You do know you live ON a lake, Tina?'],
-  riley: ['Mom. You live on a lake.', 'You drove a boat... to a lake... from a lake.'],
-  erma: ['Mm-hm. A boat. On a lake. Next to the house. ON a lake.', 'Don\'t look at me like that. I\'m just saying.'],
+  motty: ['So the boat is home. Good.', 'You do know you have your own DOCK?'],
+  riley: ['Mom. You have a dock.', 'You drove a boat... from a dock... to a dock.'],
+  erma: ['Mm-hm. A boat. At a dock. Next to the house. AT the house.', 'Don\'t look at me like that. I\'m just saying.'],
   brady: ['Have you tried keeping the boat... where you live?', '...A boat is a horse that floats. Same rules.']
 };
 MOTTY_W4.talk = function (g, id, a) {
@@ -47456,7 +47487,7 @@ MOTTY_W4.talk = function (g, id, a) {
   switch (id) {
     case 'tt':
       if (ch === 'eve') { say(st('bookwork') === 'active' ? ['I have to do bookwork.', 'Sit with me? Receipts in grey, feed in yellow, vet in blue, entries in pink.'] : ['Bedtime, boys! ...Boys?']); return; }
-      if (st('boat') === 'active') { say(['My boat! Right here at Lake George. Where I keep it.', 'Walk up to the dock: DRIVE.']); return; }
+      if (st('boat') === 'active') { say(['My boat! Right here at the marina. Where I keep it.', 'Walk up to the dock: DRIVE.']); return; }
       if (st('train') === 'active') { say(!W.done(g, 'bookwork2') ? ['The fax machine. It never stops.'] : !W.done(g, 'barre') ? ['Barre first. Then the challenge board.'] : ['The challenge board is in the lobby. Three more!']); return; }
       if (st('audition') === 'active') { say(['The audition! The judges are waiting!', '...Why is one of them wearing a wig?']); return; }
       if (st('gala') === 'active') { say(['Places, please! Oh, I\'m so nervous.', 'The whole family is in the front row.']); return; }
@@ -47465,9 +47496,9 @@ MOTTY_W4.talk = function (g, id, a) {
     case 'william': say(ch === 'eve' ? ['Peenosh!', 'Is it bedtime? NO. Not tired.'] : st('train') === 'active' ? ['I can do a PIROUETTE! Watch! ...Whoa.'] : ['Peenosh!', 'Grandma is the BEST dancer.']); return;
     case 'tucker': say(['Spin! Spin!', 'Peenosh!']); return;
     case 'megan': say(MottyLines.or(g, 'megan', ['A whole night out! I slept in a bit.', 'Are the boys behaving? ...Don\'t answer that.'])); return;
-    case 'motty': say(st('audition') === 'active' ? ['I am a judge. I judge horses all day. Same thing.'] : MottyLines.or(g, 'motty', ['Good morning. Saratoga in the summer. Nothing like it.', 'Have you seen TT-O\'s desk? I keep sending her receipts.'])); return;
+    case 'motty': say(st('audition') === 'active' ? ['I am a judge. I judge horses all day. Same thing.'] : MottyLines.or(g, 'motty', ['Good morning. Lake George in the summer. Nothing like it.', 'Have you seen TT-O\'s desk? I keep sending her receipts.'])); return;
     case 'erma': say(st('audition') === 'active' ? ['I\'m a judge today. Somebody has to be in charge.'] : MottyLines.or(g, 'erma', ['Wipe your feet before you go in that Society.', 'Boss said those boys got to have a nap.'])); return;
-    case 'riley': say(MottyLines.or(g, 'riley', M.isDone('boat') ? ['Nice boat, Mom. On the lake. The one you live on.'] : ['Mom keeps her boat here. At Lake George. I\'ve stopped asking.'])); return;
+    case 'riley': say(MottyLines.or(g, 'riley', M.isDone('boat') ? ['Nice boat, Mom. At your dock. Where it belongs.'] : ['Mom keeps her boat here. At the marina. I\'ve stopped asking.'])); return;
     case 'brady': if (W.plieTalk && W.plieTalk(g)) return; say(MottyLines.or(g, 'brady', ['Ballet, huh? Racehorses do ballet. Every morning.', '...That\'s why they\'re on their toes. Hooves. No? Okay.'])); return;
     case 'chinka': say(MottyLines.or(g, 'chinka', ['Pointe and Purl has the CUTEST slippers.', 'The Gala is tonight? I need an outfit.'])); return;
     case 'daisy': case 'winston':
@@ -47861,7 +47892,7 @@ MOTTY_W4.honkAnswer = function (g) {
     W.honkN = n + 1;
     if (W.honkN >= W.HONKS.length && g.missions.state('horn') !== 'done') {
       if (W.finishSide(g, 'horn')) { MottyPresents.collect(W.questGift('horn'), g); W.meta.ribbon(g, 'w4_horn', 'gold'); }
-      g.banner('HONK BACK!', 'The boat on the other lake is your friend now.', { col: '#bfe8ff', kind: 'done' });
+      g.banner('HONK BACK!', 'The boat across the lake is your friend now.', { col: '#bfe8ff', kind: 'done' });
     }
   }
 };
@@ -48214,7 +48245,7 @@ MOTTY_W4.addPizza = function (api, g) {
     stage(gg, A) {
       for (const [id, dx, dz, yaw] of [['w4_william', 2.0, 1.4, -2.4], ['w4_tucker', -1.9, 1.3, 2.4]]) { const a = gg.actor(id); if (!a) continue; MottyKit.stage(A, a, 'mottyKitStay', { anim: 'idle', yaw }); a.x = pt[0] + dx; a.z = pt[1] + dz; a.y = gg.world.height(a.x, a.z); a.yaw = yaw; a.hidden = false; }
     },
-    lines: { gold: 'THE BEST PESTO PIZZA IN SARATOGA!', silver: 'PIZZA FOR EVERYONE!', bronze: 'PIZZA! (MOSTLY ROUND.)' },
+    lines: { gold: 'THE BEST PESTO PIZZA ON LAKE GEORGE!', silver: 'PIZZA FOR EVERYONE!', bronze: 'PIZZA! (MOSTLY ROUND.)' },
     hint: 'Drag outward all round to stretch the dough to the ring, rub the pesto over the base (not the crust), drag each topping onto its spot of the face, then one firm push into the oven.',
     assistLabel: 'ROUNDER DOUGH, BIGGER BRUSH',
     onStart(gg) { W.startSide(gg, 'pizza'); },
@@ -49045,7 +49076,7 @@ MOTTY_W4.buildGfx = function (api) {
 MOTTY_W4.meta.define();
 
 BurnsWorlds.register({
-  id: MOTTY_W4_ID, name: 'TT-O in Saratoga', sub: 'Saratoga and the Saratoga Ballet Society', label: 'World 4',
+  id: MOTTY_W4_ID, name: 'TT-O at Lake George', sub: 'Her summer house on Lake George', label: 'World 4',
   sky: MOTTY_W4_DUSK, sky2: MOTTY_W4_DAY, tod: 0.2, music: 'burns_hub', bike: false, dayCard: false, noOutro: true,
   bounds: [-100, -140, 350, 140],
   spawn: { x: MOTTY_W4.spawn.x, y: 0, z: MOTTY_W4.spawn.z, yaw: Math.PI },
@@ -49069,7 +49100,7 @@ BurnsWorlds.register({
     // checkpoints: TT-O's garden, Main Street, Lake George (the Society's is in _f)
     api.checkpoint('w4home', -38, 4.2, { name: 'TT-O\'s garden', yaw: Math.PI });
     api.checkpoint('w4main', 6, 20.6, { name: 'Main Street', yaw: Math.PI });
-    api.checkpoint('w4lg', W.lgDock.x - 2, -32, { name: 'Lake George', yaw: Math.PI });
+    api.checkpoint('w4lg', W.lgDock.x - 2, -32, { name: 'The marina', yaw: Math.PI });
     // the hidden presents and the three secrets
     for (const P of MOTTY_W4_GIFTS) if (P.where === 'hidden') MottyPresents.place(api, W.giftId(P), P.x, P.z, { y: P.y });
     const [garden, wings, boathouse] = MOTTY_W4_SECRETS;
@@ -49082,7 +49113,7 @@ BurnsWorlds.register({
     api.pickup('photo', boathouse.x, boathouse.y + 0.7, boathouse.z, { id: boathouse.id, label: 'SECRET!' });
     // a few stars about the place
     api.starLine(-10, 22.4, 26, 22.4, 7, 0.9); api.starArc(80, 0.6, 12, 100, 0.6, -20, 2.0, 7); api.starRing(W.green.x, W.green.z, 5.4, 8, 0.9);
-    api.marker('cottage', -32, -12, 'TT-O\'s cottage'); api.marker('society', 53, -14, 'Ballet Society'); api.marker('main', 10, 16, 'Main Street'); api.marker('lakegeorge', W.lakeGeorge.x, W.lakeGeorge.z, 'Lake George');
+    api.marker('cottage', -32, -12, 'TT-O\'s cottage'); api.marker('society', 53, -14, 'Ballet Society'); api.marker('main', 10, 16, 'Main Street'); api.marker('lakegeorge', W.lakeGeorge.x, W.lakeGeorge.z, 'The marina');
     api.update((gg, dt) => { W.updateWorld(gg, dt); W.chaseStep(gg, dt); });
   },
   onStart(g) {
@@ -50410,7 +50441,7 @@ MOTTY_W5.intro = function (g) {
     { music: 'burns_hub' },
     { fade: 'in', dur: 0.8 },
     { crane: { from: cam(vx + 14, 12, vz + 26, vx, 1, vz + 2, 0.9), to: cam(vx + 6, 4.4, vz + 15, vx + 0.4, 1.4, vz + 3.6, 0.8), dur: 3.6 } },
-    { banner: ['THE NEXT MORNING, IN SARATOGA...', 'The pesto pizza needs fresher ingredients', { col: '#bfe8a0' }] },
+    { banner: ['THE NEXT MORNING, AT LAKE GEORGE...', 'The pesto pizza needs fresher ingredients', { col: '#bfe8a0' }] },
     { wait: 1.2 },
     say('livie', ['Everybody in the van! The pizza needs FRESH basil, and the fresh basil is in North Carolina!']),
     { do: gg => { A('motty').data.pose = 'w5Map'; } },
@@ -60499,7 +60530,7 @@ const MOTTY_W8_GIFTS = [
   { id: 'w8m_ball', where: 'quest', mission: 'latam', name: 'A Football Signed by the Winners', tag: 'To: William-O. From: the kids of Quito. They let Brady-O score once. Once.' },
   { id: 'w8m_mittens', where: 'quest', mission: 'ride4', name: 'Reindeer Mittens', tag: 'To: Brady-O. From: the snowy pass. Your hands were blue. Now they have reindeer on.' },
   { idea: 'w8_passport', where: 'quest', mission: 'europe' },
-  { id: 'w8g_collar', where: 'quest', quest: 'gala_collar', name: 'A Dog Collar (a Wedding Present)', tag: 'To: Brady-O and Chinka-O. From: TT-O. For the dog. You know the one.' },
+  { id: 'w8g_collar', where: 'quest', quest: 'gala_collar', name: 'A Dog Collar', tag: 'To: Brady-O and Chinka-O. From: TT-O. For the dog. You\'ll see.' },
   { id: 'w8g_bubblegun', where: 'quest', quest: 'gala_dj', name: 'A Bubble Gun, Still Sticky', tag: 'To: William-O and Tucker-O. From: DJ Gordo Verga. Use it outside.' },
   { idea: 'w8_postcards', where: 'quest', quest: 'postcards' },
   { idea: 'w8_suitcase', where: 'quest', quest: 'luggage' },
@@ -60529,7 +60560,7 @@ const MOTTY_W8_ALBUM = [
   { id: 'w8_stamp_africa', title: 'Stamp: Amberveld', caption: 'THUMP. Golden hour, every hour.', hint: 'Ride the red-dirt track.' },
   { id: 'w8_stamp_latam', title: 'Stamp: Quito', caption: 'THUMP. Quito, Ecuador: Chinka-O\'s city, in time for the fiesta.', hint: 'Ride the switchbacks.' },
   { id: 'w8_stamp_gala', title: 'Stamp: Galapagos', caption: 'THUMP. A small island, a little hotel, an iguana on the stamp.', hint: 'Go to the islands.' },
-  { id: 'w8_vows', title: 'Iguana Crossing', caption: 'Under the flower arch at sunset. "I do!" "I do too." Everybody cheered.', hint: 'Renew the vows on the beach.' },
+  { id: 'w8_vows', title: 'Iguana Crossing', caption: 'Sunset on the beach, then DJ Gordo Verga until daylight.', hint: 'Watch the sunset on the beach.' },
   { id: 'w8_bubbles', title: 'Bubbles Everywhere', caption: 'Two bubble guns, one perfect streak, a beach full of bubbles.', hint: 'A perfect streak in the DJ set.' },
   { id: 'w8_iguanas', title: 'Every Iguana Counted', caption: 'He waited for every one to cross. By sunrise he had lost count.', hint: 'Watch the Count at the iguanas\' crossing.' },
   { id: 'w8_stamp_europe', title: 'Stamp: Kringlevik', caption: 'THUMP. Snow on the stamp. Snow on the passport. Snow on Brady-O.', hint: 'Ride the snowy pass.' },
@@ -62866,7 +62897,7 @@ MOTTY_W8.stopNext = function (g, stop) {
   // are cinematics of their own)
   if (stop === 'latam' && W.GALA && W.done(g, 'galaArrive')) {
     const G = W.GALA;
-    if (!W.done(g, 'vows')) return { x: G.x + G.arch[0], z: G.z + G.arch[1] - 2.0, y: 2.4, label: 'The flower arch: the vows' };
+    if (!W.done(g, 'vows')) return { x: G.x + G.arch[0], z: G.z + G.arch[1] - 2.0, y: 2.4, label: 'The flower arch: the sunset' };
     if (!W.done(g, 'dj') && MottyKit.defs.w8_dj) return W.kitNext(g, 'w8_dj', 'The DJ booth');
   }
   return null;
@@ -65791,7 +65822,7 @@ MOTTY_W8.buildGala = function (api) {
   // the motorcycle waits at the dock for the ride north (it ships to Norway with him)
   MottyRides.place(api, 'motorcycle', X + G.bike[0], Z + G.bike[1], Math.PI, { when: gg => W.done(gg, 'dock') && gg.missions.state('ride4') === 'active' });
   // the arch: THE VOWS (when the ceremony is ready); the DJ booth is the rhythm kit's own ring
-  api.interact({ x: X + G.arch[0], z: Z + G.arch[1] - 2.0, r: 1.8, label: 'THE VOWS', when: gg => W.done(gg, 'galaArrive') && !W.done(gg, 'vows') && !gg.mottyKit && !gg.cine, fn: gg => W.vowsCine(gg) });
+  api.interact({ x: X + G.arch[0], z: Z + G.arch[1] - 2.0, r: 1.8, label: 'SUNSET', when: gg => W.done(gg, 'galaArrive') && !W.done(gg, 'vows') && !gg.mottyKit && !gg.cine, fn: gg => W.vowsCine(gg) });
   // talk to the iguanas' sign
   W.edge(api, X - 33, Z - 25, X - 32.6, Z + 14); W.edge(api, X + 32.6, Z - 25, X + 33, Z + 14);
 };
@@ -65868,11 +65899,11 @@ MOTTY_W8.galaArrive = function (g) {
     { say: [all, ['SURPRISE!']], keepCam: true },
     { do: gg => { const c = A('chinka'); if (c) W.place(gg, c, X + 12.6, Z + 7.4, Math.atan2(1.4, 1.2), 'happy'); W.place(gg, 'brady', X + 14, Z + 8.6, Math.atan2(-1.4, -1.2), 'idle'); for (const id of W.GALA_FAMILY) { const a = A(id); if (a && !a.hidden) a.data.pose = 'idle'; } } },
     say('brady', ['...What. How. Why is EVERYBODY here?']),
-    say('chinka', ['You are in my country. So I flew everyone in.', 'We are renewing our vows. Today. On this beach.']),
+    say('chinka', ['You are in my country. So I flew everyone in.', 'Tonight there is a party. On this beach.']),
     say('riley', ['Chinka-O called. We got on a plane. That was the whole plan.']),
     say('megan', ['The boys packed their own bags. Both bags are trucks.']),
     say('brady', ['...Who is watching the dogs?']),
-    say('erma', ['Daisy-O and Winston-O are at home with the cat. I left it a list.', 'The ceremony is at sunset. Stand up straight.']),
+    say('erma', ['Daisy-O and Winston-O are at home with the cat. I left it a list.', 'The party starts at sunset. Stand up straight.']),
     say('livie', ['And then a party. I am coming as a sloth. It is a whole thing.']),
     { do: gg => { const c = A('chinka'); if (c) { c.data.pose = 'hug'; } W.place(gg, 'brady', X + 13.2, Z + 8.0, Math.atan2(-0.6, -0.6), 'hug'); } },
     { cam: cam(15.6, 1.8, 10.8, 12.8, 1.4, 7.6, 0.7), keepCam: true }, { wait: 1.6 },
@@ -65889,44 +65920,19 @@ MOTTY_W8.galaArrive = function (g) {
 MOTTY_W8.vowsCine = function (g) {
   const W = MOTTY_W8, G = W.GALA, X = G.x, Z = G.z, p = g.player, A = id => W.galaWho(g, id), cam = MOTTY_W8_GCAM, ax = G.arch[0], az = G.arch[1];
   const say = (id, lines, o) => Object.assign({ say: [A(id), lines] }, o || {});
-  const steps = [{ letterbox: true },
-    { do: gg => { W.cine = 'vows'; p.locked = true; gg.palA = MOTTY_W8_SKY.galaSet; gg.palB = null; p.teleport(X - 20, 0, Z - 20, 0); W.galaCast(gg); W.dressActor(gg, 'brady', 'vows');
-      W.place(gg, 'brady', X + ax + 0.75, Z + az - 0.4, -Math.PI / 2, 'idle'); W.place(gg, A('chinka'), X + ax - 0.75, Z + az - 0.4, Math.PI / 2, 'idle');
-      W.place(gg, A('erma'), X + ax, Z + az + 0.6, Math.PI, 'idle');
-      const rows = [['motty', -1.9, -3.4], ['tt', -2.8, -3.4], ['riley', 1.9, -3.4], ['megan', 2.8, -3.4], ['livie', -2.3, -4.6], ['william', -0.6, -1.6], ['tucker', 0.6, -1.6]];
-      for (const [id, dx, dz] of rows) { const a = A(id); if (a) W.place(gg, a, X + ax + dx, Z + az + dz, 0, 'idle'); }
-      const sl = W.actor(gg, 'gsloth'); if (sl) W.place(gg, sl, X + ax - 3.4, Z + az - 4.8, 0.3, 'idle'); W.galaCount(gg); } },
-    { cam: cam(ax + 0.0, 1.9, az - 6.2, ax, 1.4, az, 0.82) }, { fade: 'in', dur: 0.6 }, { wait: 0.8 },
-    say('erma', ['Dearly beloved. Stand up straight. Both of you.']),
-    { do: gg => { const w = A('william'), t = A('tucker'); if (w) W.go(gg, w, [[X + ax - 0.3, Z + az - 0.9]], { speed: 1.2 }); if (t) { W.go(gg, t, [[X + ax + 0.3, Z + az - 0.9]], { speed: 1.0 }); } } }, { wait: 1.2 },
-    say('william', ['RINGS! I have the RINGS!']),
-    say('tucker', ['FORE!']),
-    say('erma', ['...Thank you, Tucker-O. Put the golf club down.', 'Brady-O. Your vows.'])
-  ];
-  // THE VOWS (MOTTY_W8.VOWS, word for word). The guests' side of the arch, at eye height: the couple face each other,
-  // turned a little toward us, Erma-O between them under the flowers, the boys with the rings at the edges of the frame.
-  // Then the hug, close: both faces in the shot, cheek to cheek, for "I do!" and "I do too."; then everybody cheers.
+  // (the vow renewal was taken out at the owner's request, 11 Dec 2026: the evening is the sunset on the beach, the
+  //  Count at the path, and the party)
   const V = W.VSHOT = {
-    two: cam(ax, 1.42, az - 3.4, ax, 1.32, az - 0.4, 0.62),
-    hug: cam(ax, 1.48, az - 2.5, ax, 1.4, az - 0.4, 0.56),
-    cheer: cam(ax, 2.1, az - 6.6, ax, 1.2, az - 1.4, 0.82),
+    sunset: cam(ax, 2.1, az - 6.6, ax, 1.2, az - 1.4, 0.82),
     // the Count at the path, over the iguanas crossing in front of him (the sign beside him)
     count: cam(G.count[0] - 0.25, 2.3, G.count[1] + 5.2, G.count[0] + 0.5, 0.42, G.count[1] + 0.3, 0.98)
   };
-  steps.push({ do: gg => {
-      W.place(gg, A('brady'), X + ax + 0.72, Z + az - 0.4, -Math.PI / 2 - 0.42, 'idle'); W.place(gg, A('chinka'), X + ax - 0.72, Z + az - 0.4, Math.PI / 2 + 0.42, 'idle');
-      const w = A('william'), t = A('tucker'); if (w) W.place(gg, w, X + ax - 1.7, Z + az - 1.25, 0.9, 'idle'); if (t) W.place(gg, t, X + ax + 1.75, Z + az - 1.25, -0.9, 'idle');
-      const e = A('erma'); if (e) W.place(gg, e, X + ax, Z + az + 0.55, Math.PI, 'idle'); } },
-    { cam: V.two, keepCam: true });
-  for (const v of W.VOWS) {
-    if (v[0] === 'hug') steps.push({ do: gg => { const b = A('brady'), c = A('chinka'); W.place(gg, b, X + ax + 0.3, Z + az - 0.4, Math.PI + 0.32, 'w8HugHim'); W.place(gg, c, X + ax - 0.3, Z + az - 0.4, Math.PI - 0.32, 'w8HugHer'); const e = A('erma'); if (e) W.place(gg, e, X + ax + 1.05, Z + az + 0.45, Math.PI - 0.5, 'idle'); } }, { cam: V.hug, keepCam: true }, { wait: 1.6 });
-    else if (v[0] === 'cheer') steps.push({ do: gg => { for (const id of W.GALA_FAMILY) { const a = A(id); if (a && !a.hidden) a.data.pose = 'cheer'; } gg.fx.confetti(X + ax, 3, Z + az, 50); W.bubbles(gg, X + ax, 2.2, Z + az - 1, 40, 2.4); burnsSfx('crowd_cheer', { vol: 0.8 }); W.meta.sticker(gg, 'w8_vows'); } }, { cam: V.cheer, keepCam: true }, { wait: 2.4 });
-    else steps.push({ say: [A(v[0]), [v[1]]], keepCam: true });
-  }
+  const steps = [{ letterbox: true },
+    { do: gg => { W.cine = 'vows'; p.locked = true; gg.palA = MOTTY_W8_SKY.galaSet; gg.palB = null; p.teleport(X - 20, 0, Z - 20, 0); W.galaCast(gg); W.galaCount(gg); } },
+    { cam: V.sunset }, { fade: 'in', dur: 0.6 },
+    { do: gg => { W.bubbles(gg, X + ax, 2.2, Z + az - 1, 30, 2.4); W.meta.sticker(gg, 'w8_vows'); } }, { wait: 2.4 }
+  ];
   steps.push(
-    { do: gg => { const b = A('brady'), c = A('chinka'); if (b) b.data.pose = 'cheer'; if (c) { c.data.pose = 'happy'; c.yaw = Math.PI * 0.85; } } },
-    // Chinka-O in white under the arch, the sunset behind her, bubbles drifting past: her wedding, the picture of it
-    { cam: cam(ax - 0.1, 1.3, az - 2.4, ax - 0.3, 1.55, az - 0.4, 0.5), keepCam: true }, { do: gg => { const c = A('chinka'); if (c) W.bubbles(gg, c.x, 2.2, c.z - 0.6, 18, 1.4); } }, { wait: 2.4 },
     // the Count, meanwhile, at the path: waiting politely for every iguana, counting them as they cross in front of him
     { do: gg => { W.galaCount(gg, V.count); W.igParade = { t0: gg.time }; } },
     { cam: V.count, keepCam: true },
@@ -66004,8 +66010,8 @@ MOTTY_W8.galaDock = function (g) {
       W.place(gg, 'brady', X + D.x0 - 4.4, Z + D.z0 + 0.4, Math.PI / 2, 'idle'); W.place(gg, A('chinka'), X + D.x0 - 3.2, Z + D.z0 + 0.6, -Math.PI / 2, 'idle');
       const sl = W.actor(gg, 'gsloth'); if (sl) W.place(gg, sl, X + D.x0 - 1.6, Z + D.z0 + 3.4, -Math.PI / 2, 'idle'); W.galaPlane.x = W.galaPlane.home[0]; W.galaPlane.z = W.galaPlane.home[1]; W.galaPlane.y = 0; W.planeGo = null; } },
     { cam: cam(D.x0 - 3.8, 1.8, D.z0 - 3.6, D.x0 - 3.6, 1.4, D.z0 + 0.5, 0.8) }, { fade: 'in', dur: 0.5 },
-    say('tt', ['Before you go: a wedding present.', 'A collar. For the dog.']),
-    say('brady', ['...The American Bully.']),
+    say('tt', ['Before you go: a present.', 'A collar. For the dog.']),
+    say('brady', ['...What dog?']),
     { do: gg => { MottyPresents.collect('w8g_collar', gg); } }, { wait: 0.8 },
     say('chinka', ['Go and get the presents.']),
     say('chinka', ['Be home for Christmas.']),
@@ -66139,7 +66145,7 @@ MOTTY_W8.galaStep = function (g, dt, clear) {
   }
   // the Count waits at the path from the vows to the sunrise
   if (!W.cine && W.done(g, 'vows') && !W.done(g, 'near_gala')) { const gr = W.actor(g, 'grabber'); if (gr && (gr.hidden || Math.hypot(gr.x - X - G.count[0], gr.z - Z - G.count[1]) > 0.5)) W.galaCount(g); }
-  if (W.galaBanner && !W.stamp) { W.galaBanner = null; g.banner('IGUANA CROSSING, GALAPAGOS', 'Ecuador. The vows at sunset: walk to the flower arch on the beach.', { col: '#1ea8a8', big: true, kind: 'title' }); }
+  if (W.galaBanner && !W.stamp) { W.galaBanner = null; g.banner('IGUANA CROSSING, GALAPAGOS', 'Ecuador. Sunset on the beach: walk to the flower arch.', { col: '#1ea8a8', big: true, kind: 'title' }); }
   // keep feet on the island (and on the dock)
   if (W.atGala(p.x, p.z) && !W.cine) { const lx = p.x - X, lz = p.z - Z, D = G.dock, onDock = lx > D.x0 + 0.3 && lx < D.x1 - 0.3 && lz > G.walk[3] - 0.5; const x2 = clamp(lx, G.walk[0], G.walk[2]), z2 = clamp(lz, G.walk[1], onDock ? D.z1 - 0.6 : G.walk[3]); if (x2 !== lx || z2 !== lz) { p.x = X + x2; p.z = Z + z2; p.vx *= 0.3; p.vz *= 0.3; } }
   // the beats
@@ -66350,7 +66356,7 @@ const MOTTY_W8H_ALBUM = [
   { id: 'w8h_dizzy', title: 'Round and Round', caption: 'A pirouette, a carpet and a Suburban full of boys.', hint: 'Catch the Count.' },
   { id: 'w8h_sloth', title: 'One More Minute', caption: 'The sloth sat down. On the cape. That was that.', hint: 'Catch the Count.' },
   { id: 'w8h_wipe', title: 'Wipe Your Feet', caption: 'He wiped them very carefully. Eleven times. Then he came in.', hint: 'Be there when he is caught.' },
-  { id: 'w8h_puppy', title: 'A Vow, Kept', caption: 'A box with air holes. An American Bully. One very happy Chinka-O.', hint: 'Open the presents.' },
+  { id: 'w8h_puppy', title: 'The Collar Fits', caption: 'A box with air holes. An American Bully. One very happy Chinka-O.', hint: 'Open the presents.' },
   { id: 'w8h_onepresent', title: 'One Beautiful Present', caption: 'He counted every layer. He was allowed.', hint: 'Give the Count a present.' },
   { id: 'w8h_lasix', title: 'Everybody Said It', caption: 'For the pie crust. For once, all together.', hint: 'Sit down to dinner.' },
   { id: 'w8h_table', title: 'Who You\'re With', caption: 'Not one itch.', hint: 'Look round the Christmas table.' },
@@ -68513,7 +68519,7 @@ MOTTY_W8H.buildPhoto = function (api, g) {
   H.chickenDef = MottyRhythmKit.add(api, {
     id: 'w8h_chicken', ribbon: 'w8h_photo', title: 'THE FUNKY CHICKEN', sub: 'At the last second. It always comes out.', verb: 'DANCE', marker: false,
     at: { x: P.x, z: P.z - 6 }, style: 'funky', stage: { x: P.x + (sp ? sp[1] : 0), z: P.z + (sp ? sp[2] : 0.9), yaw: Math.PI },
-    partners: partners.map(q => Object.assign({}, q, { at: [q.at[0] - (sp ? sp[1] : 0), q.at[1] + (sp ? sp[2] : 0.9)] })),
+    partners: partners.map(q => Object.assign({}, q, { at: [(sp ? sp[1] : 0) - q.at[0], q.at[1] + (sp ? sp[2] : 0.9)] })),   // (the stage faces the camera, so its right is the picture's left: each dancer on their own photo spot, the row centred)
     routine: ['flap', 'knees', { move: 'peck', dir: 'down' }, 'flap', 'scratch', { move: 'strut', hold: 2 }, 'tailShake', { move: 'chickenSpin', dir: 'right' }], finale: { move: 'bawk', dir: 'up' }, encore: null,
     sky: MOTTY_W8H_SKY.night, cam: { at: [P.x, 1.0, P.z + 0.2], dist: 9.8, pitch: 0.2, fov: 0.86 },
     lines: { gold: 'THE FUNKIEST CHICKEN!', silver: 'EVERYBODY CHICKENED!', bronze: 'IT CAME OUT!' }, hint: 'Tap when the shapes reach the ring. Or just watch: everybody dances anyway.',
@@ -68593,7 +68599,7 @@ MOTTY_W8H.CREDITS = [
   { name: 'DAISY-O AND WINSTON-O', world: 'World 6', line: 'The sunny spot. The whole bowl. Bed at five, under protest.', who: [['daisy', -0.7, 0, 'victory'], ['winston', 0.8, 0, 'victory']] },
   { name: 'HENRY', world: 'Worlds 2 and 3', line: 'Riley-O and Megan-O\'s golden retriever. Found the gravy.', who: [['henry', 0, 0, 'victory']], ride: null, henry: true },
   { name: 'CHINKA-O', world: 'World 7', line: 'The prettiest girl at the concert. One more minute.', who: [['chinka', 0, 0, 'slothride']], extra: [['sloth', 0, 0, Math.PI], ['cat', 1.6, -0.4, -0.3]] },
-  { name: 'PUPPY', world: 'Christmas', line: 'Chinka-O\'s American Bully. A vow, kept.', who: [['bully', 0, 0, 'victory']], extra: [['chinka', -1.0, 0.25, Math.PI - 0.5]], puppy: true, close: true },
+  { name: 'PUPPY', world: 'Christmas', line: 'Chinka-O\'s American Bully. The collar fits.', who: [['bully', 0, 0, 'victory']], extra: [['chinka', -1.0, 0.25, Math.PI - 0.5]], puppy: true, close: true },
   { name: 'BRADY-O', world: 'World 8', line: 'Four stamps, one lefse, and not one itch.', who: [['brady', 0, 0, 'ride:bike']], ride: ['bike', 0, 0, Math.PI / 2 + 0.4], prop: 'lefse' },
   { name: 'WITH', line: 'The cat. The sloth. Wapu\'s Revenge, Fart in a Bottle and Half Pint. The goats. And Gerald the SCOBY.', who: [], extra: [['cat', -1.2, -0.8, 0.2], ['sloth', -3.0, 0.4, 0.6], ['wapu', 2.0, 1.6, -0.5], ['goldenboy', 4.0, 1.4, -0.7], ['halfpint', 0.4, 1.4, -0.3], ['goat1', -4.6, -0.2, 0.6], ['goat2', 5.4, 0.0, -0.8]], prop: 'gerald' },
   { name: 'AND COUNT UNWRAPPULA', line: 'as himself.', who: [['countin', 0, 0, 'w8hBow']], crown: true }
@@ -69717,7 +69723,7 @@ function mottyKitsBTheatre(api, x, z) {
   });
   api.light(x, z, 6, '#ffe8c0', 0.7);
   for (const r of [0, 1]) api.roundBox(x, 0, z + 6.2 + r * 1.3, 9, 0.42, 0.45, '#8a3a4a', { r: 0.12 });
-  api.sign('SARATOGA BALLET SOCIETY', x, z - 3.2, { y: 6.6, h: 0.6, post: false, maxW: 6, style: { bg: '#3a1030', fg: '#ffd870', size: 40, border: '#ffd870' } });
+  api.sign('LAKE GEORGE BALLET SOCIETY', x, z - 3.2, { y: 6.6, h: 0.6, post: false, maxW: 6, style: { bg: '#3a1030', fg: '#ffd870', size: 40, border: '#ffd870' } });
 }
 function mottyKitsBConcert(api, x, z) {
   // a light-up dance floor, a stage with speakers and a light rig behind it
@@ -69775,7 +69781,7 @@ BurnsWorlds.register({
     /* ---- 1. THE SWAN SOLO (rhythm, ballet; the curtain rises first) ---- */
     mottyKitsBTheatre(api, -24, -12);
     MottyRhythmKit.add(api, {
-      id: 'kb_ballet', title: 'THE SWAN SOLO', sub: 'TT-O dances the lead. The Saratoga Ballet Society is watching.', verb: 'DANCE', sign: 'SWAN SOLO', color: '#ff8ac8',
+      id: 'kb_ballet', title: 'THE SWAN SOLO', sub: 'TT-O dances the lead. The Lake George Ballet Society is watching.', verb: 'DANCE', sign: 'SWAN SOLO', color: '#ff8ac8',
       at: { x: -24, z: -2.6 }, style: 'ballet', curtain: true, sky: 'stage',
       stage: { x: -24, z: -12.3, yaw: 0 }, dancer: { actor: 'kb_tt', cast: 'tt' },
       partners: [{ actor: 'kb_swan1', at: [-2.2, -1.2], follow: 'echo' }, { actor: 'kb_swan2', at: [2.2, -1.2], follow: 'echo' }],
