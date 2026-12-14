@@ -4239,6 +4239,10 @@ vec3 bShade(vec3 alb, vec3 n, vec3 w, float g, float wrap, float sh) {
   // Preserve local lamp colours and leave the emissive term alone.
   float fill = (1.0 - dif0 * sh) * uLookA.z;
   amb *= mix(vec3(1.0), mix(vec3(1.095,0.975,0.92),vec3(0.85,0.945,1.12),n.y*0.5+0.5),fill);
+  // Give downward-facing planes and folds a cooler value without tinting
+  // the lamps, sky or UI. Preserve the soft night fill.
+  float cavity = (1.0 - smoothstep(-0.8,0.67,n.y)) * (1.0 - .42*uExp.z);
+  amb *= 1.0 - vec3(.28,.235,.145)*cavity;
   float dif = dif0 * sh;
   vec3 c = alb * (amb + uKeyC * dif + uLookD.rgb * dif0 * (1.0 - sh));
   for (int i = 0; i < NPL; i++) {
@@ -4264,15 +4268,18 @@ vec3 bShade(vec3 alb, vec3 n, vec3 w, float g, float wrap, float sh) {
   // Broad clearcoat reflection follows the horizon as the camera moves over painted props.
   vec3 rf = reflect(-v, n);
   float coat = smoothstep(0.30, 0.72, g) * (1.0 - step(0.99, g));
-  float band = max(0.0, 1.0 - abs(rf.y - 0.17) * 4.5);
+  float band = max(0.0, 1.0 - abs(rf.y - 0.17) * 5.5);
+  // Narrow skylight above the horizon, plus a broader reflection at the shoulder.
+  float sweep = max(0.0, 1.0 - abs(rf.y - 0.64 + rf.x*.14)*8.0);
+  c += coat * sweep*sweep * uSky * (.09+.16*(1.0-nv)) * uLookA.y;
   c += coat * band * band * (0.07 + 0.35 * (1.0 - nv)) * (uSky + uKeyC * 0.24) * uLookA.y;
-  float fr = pow(1.0 - nv, 4.0);
+  float fr = pow(max(0.0,1.0 - nv), 4.0);
   float shk = mix(uLookA.y, max(uLookA.y, uLookB.z), step(0.99, g));
 #ifdef ENVMAP
   if (uEnvK > 0.5) {
     // real sky reflections: sharp on chrome (tinted by its colour) and clear-coat paint, blurred on satin, a darker ground half
     vec3 es = bEnv(rf, mix(0.95, 0.1, g)) * mix(0.55, 1.0, smoothstep(-0.35, 0.05, rf.y));
-    float f5 = pow(1.0 - nv, 5.0);
+    float f5 = fr * max(0.0,1.0 - nv);
     c += es * mix(vec3((0.04 + 0.96 * f5) * (0.08 + 0.92 * g)), mix(alb, vec3(1.0), 0.45) * (0.7 + 0.3 * f5), step(0.99, g)) * shk;
     return c;
   }
@@ -4327,7 +4334,7 @@ void main(){
   vec3 surface = texture2D(uSurface, plane * 0.25).rgb - 0.5;
   float wood = smoothstep(0.07,0.23,vC.r-vC.b) * smoothstep(0.025,0.11,vC.g-vC.b);
   float leaf = smoothstep(0.04,0.18,vC.g-max(vC.r,vC.b));
-  float mat = mix(mix(surface.b * 0.19, surface.g * 0.74, wood), surface.r * 0.5, leaf);
+  float mat = mix(mix(surface.b * 0.24, surface.g * 0.91, wood), surface.r * 0.5, leaf);
   float k = (1.0 - smoothstep(8.0,35.0,distance(vW,uCam))) * (1.0 - step(0.5,vG)) * (1.0 - step(0.02,t.a + vC.a));
   alb *= 1.0 + mat * k;
   vec3 nb = bBump(n, vW, dot(t.rgb, vec3(0.3, 0.59, 0.11)) + mat * k, 0.004);
@@ -4490,9 +4497,12 @@ void main(){
   float grazing = 1.0 - clamp(dot(n, v), 0.0, 1.0);
   float nap = grazing * grazing * (1.0 - sk) * (1.0 - e) * (1.0 - vG);
   c += (0.035 + alb * 0.16) * nap * (0.4 + 0.6 * sh) * uLookB.w;
+  // A gentle key-side bounce preserves the painted cheek colour in shadow.
+  float turn = smoothstep(-.65,.55,nl);
+  c *= mix(vec3(.88,.90,.965),vec3(1.025,1.012,.99),turn + (1.0-turn)*e);
   // An upper edge light separates hats, hair and shoulders without a bright outline under the chin.
   float edge = smoothstep(-0.48, 0.64, n.y - nl * 0.42);
-  c += uRimC * pow(grazing, 2.5) * uRim * uLookRim.x * (0.56 + 1.48 * edge);
+  c += uRimC * pow(grazing, 2.5) * uRim * uLookRim.x * (0.34 + 1.52 * edge);
   c += alb * uSky * sk * (0.055 + 0.065 * (1.0 - sh)) * max(0.0, dot(n, v));
   c = mix(c, bLin(uTint.rgb), uTint.a);
   if (uTrip > 0.0) c = bTrip(c, vW);
@@ -4638,7 +4648,7 @@ void main(){
   alb *= 1.0 + (d2.g - 0.5) * uDetK.w;
   alb *= mix(0.9, 1.07, m2.g) * mix(0.96, 1.03, m1.g);
   alb = mix(alb, alb * vec3(1.06, 1.03, 0.97), (1.0 - crust) * 0.6);   // dust drifts read paler and warmer
-  alb *= 0.95 + d1.b * 0.1 * fade;
+  alb *= 1.0 + (d1.b - 0.5) * 0.1 * fade;
   vec4 g1 = vec4(0.5);
   if (uWinter > 0.5 || uDetK.y > 0.0) g1 = texture2D(uDet, vW.xz * 1.9 + 0.43);
   float near = 1.0 - smoothstep(6.0, 20.0, dist);
@@ -4646,19 +4656,29 @@ void main(){
   float relief = 0.0;
   if (uWinter < 0.5 && uDetK.y == 0.0) {
     vec3 tile = texture2D(uSurface, vW.xz * 0.25 + 0.048 * d1.gg).rgb - 0.5;
-    float meadow = clamp(0.55 * d3.g + 0.3 * d1.g + 0.15 * m2.g, 0.0, 1.0);
-    vec3 turf = mix(vec3(0.67,0.79,0.91), vec3(1.04,1.0,0.94), smoothstep(0.21,0.8,meadow));
+    float meadow = clamp(0.42 * d3.g + 0.38 * d1.g + 0.2 * m2.g, 0.0, 1.0);
+    vec3 turf = mix(vec3(0.55,0.71,0.93), vec3(1.045,0.985,0.83), smoothstep(0.21,0.8,meadow));
     alb *= mix(vec3(1.0), turf, grass);
     float grit = tile.b * 0.19 + (d1.g - 0.5) * 0.15;
-    relief = mix(grit, tile.r * 0.52 + (d1.g - 0.5) * 0.21, grass) * (1.0 - lake);
+    relief = mix(grit, tile.r * 0.72 + (d1.g - 0.5) * 0.19, grass) * (1.0 - lake);
     alb *= 1.0 + relief * fade;
     alb += vec3(0.07,0.045,0.012) * grass * smoothstep(0.11,0.37,tile.r) * fade;
-    alb *= 1.0 + warm * (d3.g - 0.5) * 0.2;
+    // Break up broad dirt and asphalt with compacted streaks and flecks.
+    // Reuse the current tile; no extra material samplers on mobile.
+    float dry = (1.0 - lake)*(1.0 - grass);
+    float stone = smoothstep(.186,.32,tile.b) - .47*smoothstep(.16,.3,-tile.b);
+    alb *= 1.0 + dry * (warm * (d3.g - 0.5)*.24 + stone*.097*near);
+    alb += vec3(.032,.026,.014) * grass * smoothstep(.68,.88,meadow) * fade;
     if (uWater > 0.5) {
       vec2 uv = vW.xz * vec2(0.038,0.24);
       float wave = texture2D(uDet, uv + vec2(0.022,-0.045) * uTime + 0.04 * d1.gg).g;
       float crest = smoothstep(0.69,0.87,wave + 0.23 * (d1.g - 0.5));
-      alb = mix(alb, alb * vec3(0.76,0.96,1.05) + vec3(0.09,0.13,0.12) * wave + crest * 0.23, lake);
+      vec3 eye = normalize(uCam-vW);
+      float facing = clamp(dot(eye,n),0.0,1.0);
+      float view = (1.0-facing)*(1.0-facing);
+      vec3 water = alb*vec3(.59,.87,1.03) + vec3(.08,.14,.15)*wave;
+      water = mix(water,uFogC,view*.42) + crest*(.13+.22*view);
+      alb = mix(alb,water,lake);
       relief += wave * lake * 0.56;
     }
   }
@@ -4674,7 +4694,7 @@ void main(){
     vec4 crystal = texture2D(uDet, q * 4.0 + 0.312);
     float ridge = smoothstep(0.22, 0.78, drift.g + (crystal.g - 0.5) * 0.33);
     float powder = clamp(0.55 * ridge + 0.27 * crystal.b + 0.18 * d3.g, 0.0, 1.0);
-    alb *= mix(vec3(1.0), mix(vec3(0.63,0.76,0.94),vec3(1.02,1.025,1.0),powder), snow * fade);
+    alb *= mix(vec3(1.0), mix(vec3(0.54,0.69,0.906),vec3(1.01,1.017,1.0),powder), snow * fade);
     frost = smoothstep(0.55, 0.86, floe.g + 0.19 * (drift.g - 0.5));
     float veins = (floe.r * smoothstep(0.31, 0.66, drift.g) * 0.34 + crystal.r * frost * 0.12) * fade;
     // Offset the deeper fissures beneath the frosted surface using the existing coarse detail.
@@ -4683,7 +4703,7 @@ void main(){
     blue = mix(blue, vec3(0.33, 0.66, 0.81), subsurface * 0.46);
     alb = mix(alb, mix(blue, vec3(0.83,0.96,1.0), clamp(veins + 0.3 * frost,0.0,1.0)),ice);
 #ifdef BUMP
-    n = bBump(n, vW, powder * snow + ice * (floe.g * 0.5 + veins * 0.12), 0.022 * fade);
+    relief = powder * snow + ice * (floe.g * 0.5 + veins * 0.12);
 #endif
   }
   alb = bLin(alb);
@@ -4838,7 +4858,7 @@ void main(){
   float t = uHeat.z;
   if (uHeat.x > 0.0) {
     // shimmer near the horizon, only on what is far away (a pole across the street stays straight)
-    float k = uHeat.x * smoothstep(0.1, 0.0, abs(uv.y - uHeat.y) - 0.015) * smoothstep(35.0, 140.0, lin(texture2D(uDepth, uv).r));
+    float k = uHeat.x * (1.0 - smoothstep(0.0, 0.1, abs(uv.y - uHeat.y) - 0.015)) * smoothstep(35.0, 140.0, lin(texture2D(uDepth, uv).r));
     off.x += sin(uv.y * 260.0 + t * 6.0 + sin(uv.x * 37.0 + t * 1.3) * 2.0) * 0.0011 * k;
     off.y += sin(uv.x * 190.0 - t * 5.0) * 0.0006 * k;
   }
@@ -4860,8 +4880,8 @@ void main(){
     vec3 limit = 0.18 * c + 0.002;
     c += clamp((c - avg) * mix(0.29, 0.46, uDof.z), -limit, limit);
   }
-  float dep = texture2D(uDepth, uv).r;
   if (uDof.w > 0.0 && fx) {
+    float dep = texture2D(uDepth, uv).r;
     float z = dep >= 0.99999 ? 1000.0 : lin(dep);
     float coc = clamp(abs(z - uDof.x) / max(z, 0.5) * uDof.y, 0.0, 1.0) * uDof.w;
     // Keep the full face sharp, including the nose and brim in front of the focus plane.
@@ -4876,13 +4896,16 @@ void main(){
   if (uDof.z == 0.0 || fx) c += texture2D(uBloom, uv).rgb * uK.y * (1.0 - 0.29 * uDof.z);
   if (uK.w > 0.0) c += texture2D(uRays, uv).rgb * uRaysC * uK.w;
 #ifdef HDR
-  c = bAces(c * uK.x);
+  // Leave headroom in sunlit whites for detail on clouds, trim and snow.
+  c *= uK.x;
+  vec3 over = max(c-1.0,vec3(0.0));
+  c = bAces(c - over*(.39*over/(1.0+over)));
   c = pow(c, vec3(1.0 / 2.2));
 #endif
   // grade: gentle filmic contrast + saturation, then vignette + dither
   float l = dot(c, vec3(0.3, 0.59, 0.11));
   c = mix(vec3(l), c, uGrade.x);
-  c = mix(c, c * c * (3.0 - 2.0 * c), uGrade.y);
+  c = mix(c, c * c * (3.0 - 2.0 * c), uGrade.y * (1.0 - .38*smoothstep(.67,.985,l)));
   vec2 vq = uv - 0.5;
   c *= 1.0 - dot(vq, vq) * uGrade.z;
   if (uLookG.x + uLookG.y > 0.0) {
@@ -7572,12 +7595,27 @@ const BURNS_ATLAS = {
         x.fillStyle = ink; x.beginPath(); x.arc(cx, cy + 1.6, 2.2, 0, TAU); x.fill();
         x.fillStyle = 'rgba(120,70,60,0.9)'; x.fillRect(cx - 5.5, cy - 2.4, 11, 2.6); return;
       }
-      x.fillStyle = white; x.beginPath(); x.ellipse(cx, cy, 4.8 * sc, 5.6 * sc, 0, 0, TAU); x.fill();
-      x.fillStyle = kind === 'blue' ? '#3a6aa0' : kind === 'green' ? '#3a8a50' : '#4a3020'; x.beginPath(); x.arc(cx + 0.6, cy + 0.6, 3.1 * sc, 0, TAU); x.fill();
-      x.fillStyle = ink; x.beginPath(); x.arc(cx + 0.7, cy + 0.8, 1.7 * sc, 0, TAU); x.fill();
-      x.fillStyle = '#ffffff'; x.beginPath(); x.arc(cx + 1.8, cy - 1.2, 1.1, 0, TAU); x.fill();
+      // Painted highlights and a soft upper lid cost only atlas space. Preserve
+      // the four expression rows for speech, laughter and reactions.
+      x.save(); x.translate(cx,cy); x.scale(sc,sc);
+      const oval=(a,b,w,h,col)=>{ x.fillStyle=col; x.beginPath(); x.ellipse(a,b,w,h,0,0,TAU); x.fill(); };
+      const lid=x.createLinearGradient(0,-6,0,4);
+      lid.addColorStop(0,'#c8b9c4'); lid.addColorStop(.5,'#fffaf0');
+      oval(0,0,5.38,5.95,lid);
+      const iris=x.createLinearGradient(0,-4,0,4.8);
+      iris.addColorStop(0,'#1a1420'); iris.addColorStop(1,kind==='blue'?'#669cd7':kind==='green'?'#60b57e':'#b06232');
+      const gaze=cx<32 ? .46:-.46;
+      oval(gaze,.38,3.92,4.84,iris); oval(gaze,-.14,2.59,3.43,ink);
+      oval(gaze-1.48,-2.01,1.27,1.46,'#ffffff'); oval(gaze+1.6,1.93,.61,.61,white);
+      x.strokeStyle=ink; x.lineWidth=1.23; x.lineCap='round'; x.beginPath();
+      x.moveTo(-5.2,-1.15); x.bezierCurveTo(-4.6,-7.7,4.6,-7.7,5.2,-1.15); x.stroke(); x.restore();
     };
-    const brow = (cx, cy, tilt, w, col) => { x.strokeStyle = col || ink; x.lineWidth = 2.6; x.lineCap = 'round'; x.beginPath(); x.moveTo(cx - (w || 6), cy + tilt); x.lineTo(cx + (w || 6), cy - tilt); x.stroke(); };
+    const brow = (cx, cy, tilt, w, col) => {
+      const half=w||6;
+      x.fillStyle=col||ink; x.beginPath(); x.moveTo(cx-half,cy+tilt+.7);
+      x.quadraticCurveTo(cx,cy-5.9,cx+half,cy-tilt+.7);
+      x.quadraticCurveTo(cx,cy-.34,cx-half,cy+tilt+1.33); x.fill();
+    };
     const mouth = (kind, cx, cy, w) => {
       cx = cx || 32; cy = cy || 46; w = w || 10;
       x.lineCap = 'round';
@@ -7603,7 +7641,13 @@ const BURNS_ATLAS = {
       for (let i = 0; i < 45; i++) { x.fillRect(22 + rng() * 20, 40 + rng() * 3, 1.2, 1.2); }
     };
     const blush = () => { x.fillStyle = 'rgba(255,90,110,0.28)'; x.beginPath(); x.ellipse(15, 40, 5, 3, 0, 0, TAU); x.ellipse(49, 40, 5, 3, 0, 0, TAU); x.fill(); };
-    const nose = () => { x.fillStyle = 'rgba(120,60,40,0.35)'; x.beginPath(); x.moveTo(32, 30); x.lineTo(35, 38); x.lineTo(29, 38); x.closePath(); x.fill(); };
+    const nose = () => {
+      for(const sx of [-1,1]){
+        const a=32+sx*15, r=x.createRadialGradient(a,39,.3,a,39,7.6);
+        r.addColorStop(0,'rgba(238,84,90,.3)'); r.addColorStop(1,'rgba(238,84,90,0)');
+        x.fillStyle=r; x.fillRect(a-8,31,16,16);
+      }
+    };
     const ek = row === 2 ? 'squint' : row === 3 ? 'heart' : null;
     const mk = (n, t, h, hap) => row === 1 ? t : row === 2 ? h : row === 3 ? hap : n;
     const E = (cx, cy, base, sc) => eye(cx, cy, ek || base, sc);
@@ -8171,10 +8215,14 @@ class BurnsMesh {
       const sx = i8[a * 24 + 12] + i8[b * 24 + 12] + i8[c * 24 + 12], sy = i8[a * 24 + 13] + i8[b * 24 + 13] + i8[c * 24 + 13], sz = i8[a * 24 + 14] + i8[b * 24 + 14] + i8[c * 24 + 14];
       flip = nx * sx + ny * sy + nz * sz < 0; decided = true;
     }
+    // Poles, repeated crease rings and the bevels of boxes share positions.
+    // Cull only collapsed edges, before mover ranges and AO are calculated.
+    const same = (a,b) => f[a*6] === f[b*6] && f[a*6+1] === f[b*6+1] && f[a*6+2] === f[b*6+2];
     for (let j = 0; j < qr; j++) for (let i = 0; i < qs; i++) {
       const i1 = (i + 1) % cols, j1 = (j + 1) % rows;
       const a = base + j * cols + i, b = base + j * cols + i1, c = base + j1 * cols + i1, d = base + j1 * cols + i;
-      if (flip) this.ind.push(a, c, b, a, d, c); else this.ind.push(a, b, c, a, c, d);
+      if (!same(a,b) && !same(b,c)) this.ind.push(a,flip ? c : b,flip ? b : c);
+      if (!same(c,d) && !same(d,a)) this.ind.push(a,flip ? d : c,flip ? c : d);
     }
     return this;
   }
@@ -8195,7 +8243,8 @@ class BurnsMesh {
     const cols = full ? seg : seg + 1;
     this.grid(cols, rings + 1, full, (i, j, out) => {
       const th = t0 + (t1 - t0) * i / seg, ph = p0 + (p1 - p0) * j / rings;
-      const sx = Math.sin(ph) * Math.sin(th), sy = Math.cos(ph), sz = Math.sin(ph) * Math.cos(th);
+      const radial = ph === Math.PI ? 0 : Math.sin(ph);
+      const sx = radial * Math.sin(th), sy = Math.cos(ph), sz = radial * Math.cos(th);
       const x = sx * rx, y = sy * ry, z = sz * rz;
       out.p[0] = cx + x; out.p[1] = cy + y; out.p[2] = cz + z;
       let nx = sx / rx, ny = sy / ry, nz = sz / rz; const l = Math.hypot(nx, ny, nz) || 1; out.n[0] = nx / l; out.n[1] = ny / l; out.n[2] = nz / l;
@@ -8283,7 +8332,8 @@ class BurnsMesh {
     this.grid(cols, rows, true, (i, j, out) => {
       const q = Math.floor(i / (k + 1)), lon = (q + (i % (k + 1)) / k) * Math.PI / 2;
       const top = j < mR + 1, lat = top ? (j / mR) * Math.PI / 2 : Math.PI / 2 + ((j - mR - 1) / mR) * Math.PI / 2;
-      const nx = Math.sin(lat) * Math.cos(lon), ny = Math.cos(lat), nz = Math.sin(lat) * Math.sin(lon);
+      const radial = j === rows - 1 ? 0 : Math.sin(lat);
+      const nx = radial * Math.cos(lon), ny = Math.cos(lat), nz = radial * Math.sin(lon);
       const sx = (q === 0 || q === 3) ? 1 : -1, sz = (q === 0 || q === 1) ? 1 : -1, sy = top ? 1 : -1;
       const x = sx * ix + r * nx, y = sy * iy + r * ny, z = sz * iz + r * nz;
       out.p[0] = cx + x; out.p[1] = cy + y; out.p[2] = cz + z; out.n[0] = nx; out.n[1] = ny; out.n[2] = nz;
@@ -21370,9 +21420,9 @@ const MottyPresents = {
       for (let i = 0; i < tiers; i++) {
         const y = (0.75 + i * 0.85) * s, r = (1.5 - i * 0.3) * s, h = 1.4 * s;
         m.color(i % 2 ? '#2f8a4a' : '#2a7a42'); m.push(); m.tf(0, y, 0);
-        m.lathe([[0, 0], [r, 0.14 * s], [r * 0.85, 0.32 * s], [0.02, h], [0, h]], { seg: m.lo ? 8 : 14, rMod: (th, t) => 1 + 0.08 * Math.sin(th * 7 + i) * t });
+        m.lathe([[0, 0], [r, 0.14 * s], [r * 0.85, 0.32 * s], [0.02, h], [0, h]], { seg: m.lo ? 12 : 24, uv:BURNS_ATLAS.pattern('leafLight'), rMod: (th, t) => 1 + (.13 * Math.cos(th * 12) + .062 * Math.sin(th * 5 + i)) * (1-t) });
         m.pop();
-        if (!m.lo) for (let k = 0; k < 7; k++) { const a = k / 7 * TAU + i * 0.7, rr = r * 0.82, yy = y + 0.26 * s; m.color(br[(k + i) % br.length], 0.15).shine(3); m.ball(Math.sin(a) * rr, yy, Math.cos(a) * rr, 0.09 * s, { seg: 8, rings: 6 }); }
+        if (!m.lo) for (let k = 0; k < 7; k++) { const a = k / 7 * TAU + i * 0.7, rr = r * .958, yy = y + .255 * s; m.color(br[(k + i) % br.length], 0.15).shine(3); m.ball(Math.sin(a) * rr, yy, Math.cos(a) * rr, 0.09 * s, { seg: 8, rings: 6 }); }
         m.emissive(0).shine(0);
       }
       m.color('#ffd23a', full ? 1 : 0.6).shine(2); m.push(); m.tf(0, (0.75 + tiers * 0.85) * s + 0.45 * s, 0); burnsStarMesh(m, 1.3 * s, 0.16 * s); m.pop(); m.emissive(0).shine(0);
@@ -21382,9 +21432,7 @@ const MottyPresents = {
         const a = k / cnt * TAU + ring * 0.4, rr = (ring === 2 ? 1.05 : ring === 1 ? 1.5 : 1.95) * s, hh = (0.32 + ((i * 37) % 5) * 0.06) * s, ww = (0.42 + ((i * 53) % 4) * 0.08) * s;
         const yb = ring === 2 ? 0.42 * s : 0, px = Math.sin(a) * rr, pz = Math.cos(a) * rr, col = MOTTY_PRESENT_PAPER[(i * 3) % MOTTY_PRESENT_PAPER.length];
         m.push(); m.tf(px, yb, pz, a + ((i * 17) % 7) * 0.1);
-        m.color(col).shine(1); m.roundBox(0, hh / 2, 0, ww, hh, ww, 0.04 * s);
-        m.color(col === '#ffb020' ? '#e8364a' : '#ffe27a').shine(2); m.roundBox(0, hh / 2, 0, ww + 0.01, hh + 0.01, 0.07 * s, 0.02 * s); m.roundBox(0, hh / 2, 0, 0.07 * s, hh + 0.01, ww + 0.01, 0.02 * s);
-        if (!m.lo) { for (const sd of [1, -1]) { m.push(); m.tf(sd * 0.06 * s, hh + 0.04 * s, 0, 0, 0, sd * 0.6); m.ellipsoid(0, 0, 0, 0.07 * s, 0.04 * s, 0.035 * s, { seg: 8, rings: 5 }); m.pop(); } }
+        mottyGift(m,ww,hh,ww,col,col === '#ffb020' ? '#e8364a' : '#ffe27a');
         m.shine(0); m.pop();
       }
       return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.6 * s, y0: 0, y1: 4.2 * s }, { t: 'cyl', x: 0, z: 0, r: (n > 14 ? 1.75 : n > 0 ? 2.2 : 0.6) * s, y0: 0, y1: (n > 26 ? 0.75 : 0.4) * s, walk: true }] };
@@ -21586,13 +21634,51 @@ const MottyStoryLook = {
 BurnsApp.presentRow = g => { const t = MottyPresents.total(g.worldId); return t > 0 ? { label: MottyPresents.count(g.worldId) + '/' + t } : null; };
 // six spare present slots in every world, in the usual wrapping colours (MottyPresents.drop, g.spawnPickup('present:<id>'))
 for (const col of ['#e8364a', '#2a8a4a', '#3a8ad8', '#ffb020', '#8a4ac8', '#e8364a']) BURNS_PICKUP_SPARES.push({ kind: 'present', col });
+// Draw the paper once. The pattern, ribbons and bow all share the pickup draw.
+BURNS_ATLAS.addPattern('wrapping', (x)=>{
+  x.strokeStyle='rgba(255,246,198,.61)'; x.lineWidth=1.85; x.lineCap='round';
+  for(let row=0;row<5;row++) for(let col=0;col<5;col++){
+    x.save(); x.translate(7+col*26+row%2*13,9+row*26);
+    for(let i=0;i<6;i++){
+      x.rotate(Math.PI/3); x.beginPath(); x.moveTo(0,0); x.lineTo(0,8);
+      x.moveTo(-2,6); x.lineTo(0,4); x.lineTo(2,6); x.stroke();
+    }
+    x.restore();
+  }
+});
+function mottyGift(m,w,h,d,col,rib,glow=0) {
+  const uv=BURNS_ATLAS.pattern('wrapping');
+  m.push(); m.color(col,glow).shine(1);
+  m.roundBox(0,h*.5,0,w,h,d,w*.054,{k:1,m:1});
+  m.color(shade(col,.06)); m.roundBox(0,h*.926,0,w*1.04,h*.168,d*1.04,w*.025,{k:1,m:1});
+  for(let i=0;i<4;i++){
+    const face=i%2?d:w, dep=i%2?w:d;
+    m.push(); m.tf(0,0,0,i*Math.PI/2);
+    m.color(col); m.decal(0,h*.45,dep*.502,face*.886,h*.78,uv);
+    m.color(rib,.07+glow).shine(2);
+    m.box(0,h*.51,dep*.51,w*.151,h*1.028,w*.034);
+    m.pop();
+  }
+  m.color(rib,.07+glow).shine(2);
+  m.box(0,h*1.019,0,w*1.046,h*.022,w*.15);
+  m.box(0,h*1.023,0,w*.15,h*.022,d*1.046);
+  m.tf(0,h*1.035,0,.28,0,0,w,w,w);
+  for(const side of [-1,1]){
+    m.push(); m.tf(side*.168,.098,0,0,0,side*.49,1,.62,1);
+    m.tf(0,0,0,0,Math.PI/2);
+    m.torus(0,0,0,.14,.036,{seg:12,tseg:5,sy:1.6});
+    m.pop();
+  }
+  m.color(shade(rib,.19));
+  m.ellipsoid(0,.09,0,.093,.069,.085,{seg:8,rings:5});
+  m.pop();
+}
+
 // the present pickup's 3D model: a wrapped box with a ribbon and a bow
 BURNS_PICKUP_MESH.present = (m, o) => {
   const col = o.col || '#e8364a', rib = col === '#ffb020' ? '#e8364a' : '#ffe27a';
-  m.color(col, 0.18).shine(1); m.roundBox(0, -0.05, 0, 0.5, 0.42, 0.5, 0.05);
-  m.color(rib, 0.3).shine(2); m.roundBox(0, -0.05, 0, 0.52, 0.43, 0.1, 0.03); m.roundBox(0, -0.05, 0, 0.1, 0.43, 0.52, 0.03);
-  for (const sd of [1, -1]) { m.push(); m.tf(sd * 0.08, 0.2, 0, 0, 0, sd * 0.55); m.ellipsoid(0, 0, 0, 0.1, 0.06, 0.05, { seg: 10, rings: 6 }); m.pop(); }
-  m.ball(0, 0.18, 0, 0.045, { seg: 8, rings: 5 }); m.emissive(0).shine(0);
+  m.push(); m.tf(0,-.26,0);
+  mottyGift(m,.5,.42,.5,col,rib,.18); m.pop();
 };
 
 /* ---- 50_motty_ha_present_ideas.js ---- */
@@ -22079,10 +22165,11 @@ function mottyRoadCar(m, c, width, length, height, suv = false, playable = false
   const roof = r => {
     mottyCoachwork(r, [
       [h-.043,low,rear,nose,.16,'#18283d'],
-      [h+.045,low-.014,rear+.02,nose-.05,.16,'#385572'],
-      [top-.09,upper+.02,highRear-.04,highNose+.09,.19,'#6e9abc'],
+      [h+.045,low-.014,rear+.02,nose-.05,.16,'#29405f'],
+      [h+(top-h)*.49,(low+upper)*.5,(rear+highRear)*.5,(nose+highNose)*.5,.174,'#416689'],
+      [top-.09,upper+.02,highRear-.04,highNose+.09,.19,'#88aed2'],
       [top,upper,highRear,highNose,.19,'#243c59']
-    ],dark,3);
+    ],dark,2);
     mottyCoachwork(r,[[top-.017,upper+.03,highRear-.05,highNose+.055,.2],
       [top+.047,upper+.01,highRear-.03,highNose+.02,.23],
       [height,upper-.13,highRear+.1,highNose-.14,.26]],c);
@@ -22133,6 +22220,13 @@ function mottyRoadCar(m, c, width, length, height, suv = false, playable = false
       m.color('#efefed',.48); m.box(s*.725,.816,l+.035,.204,.042,.016);
       m.color('#617184',0); m.box(s*1.002,.676,.28,.014,.046,.317);
       m.color(chrome); m.box(s*1.012,.68,.28,.01,.017,.281);
+    }
+    if (!m.lo) {
+      // Crease across the doors and a recessed handle surround.
+      m.color(shade(c,-.19),0);
+      m.box(s*w,h*.778,0,.009,.014,2*axle-.25);
+      for (const zz of [-.88,.024]) m.box(s*w*.994,h*.846,zz,.022,.064,.216);
+      m.color('#5e7390'); m.box(s*w*.526,y-.136,l+.017,.042,.09,.045);
     }
     m.color(shade(c,-.115),0);
     m.limb(s*w*.56,h+.001,nose,s*w*.64,h+.001,l-.318,.01,.005,{seg:5});
@@ -22201,7 +22295,11 @@ const MottyToy = {
       m.color(metal).shine(3);
       for (let i=0;i<5;i++) {
         m.push(); m.tf(0,side*(w*.5+.011),0,i*TAU/5);
-        m.box(0,0,r*.284,.15*r,.021,.526*r); m.pop();
+        m.box(0,0,r*.284,.15*r,.021,.526*r);
+        if (r>=.32) {
+          m.color('#75849f'); m.box(0,side*.012,r*.36,r*.052,.008,r*.211);
+        }
+        m.pop();
       }
       m.cyl(0,side*(w*.5+.015)-.018,0,r*.19,r*.19,.036,8);
     }
@@ -22719,10 +22817,10 @@ class MottyTreasuresScene {
    ============================================================ */
 const MOTTY_LOOK = {
   on: true,
-  shade: { spec: 0.19, sheen: 0.42, chrome: 0.64, wrap: 0.51, bands: 0.36, bandN: 3, bandSoft: 0.72, rim: 0.68, cloth: 0.68, skinGlow: 0.85 },
-  light: { lift: '#262230', liftNight: '#48446c', amb: 1.04, keyK: 0.96 },
+  shade: { spec: 0.19, sheen: 0.42, chrome: 0.64, wrap: 0.36, bands: 0.22, bandN: 3, bandSoft: 0.72, rim: 0.68, cloth: 0.68, skinGlow: 0.85 },
+  light: { lift: '#262230', liftNight: '#48446c', amb: 0.94, keyK: 0.94 },
   shadow: { k: 0.55, tint: '#6a5a96', blob: '#3c3060', blobK: 1.0, blobS: 1.2, vehicles: true, ao: 0.7 },
-  grade: { sat: 0.9, contrast: 0.55, vignette: 0.45, lift: 0.015, tint: '#fff0de', tintK: 0.45, exposure: 1.05, night: 0.045, bloom: 0.66, ao: 0.74 },
+  grade: { sat: 0.9, contrast: 0.55, vignette: 0.45, lift: 0.015, tint: '#fff0de', tintK: 0.45, exposure: 1.05, night: 0.045, bloom: 0.53, ao: 0.74 },
   haze: { k: 0.26, start: 32, end: 170, sky: 0.6, y: 0.015 },
   props: { on: true, seg: 1.5 },
   hud: { flat: true, outline: '#ffffff', ink: '#3a3458', alpha: 0.94 },
@@ -22737,7 +22835,7 @@ const MOTTY_LOOK = {
     // strong soft sun shadows with a warm-lilac fill, less distance haze, and contact shadows at everyone's feet
     // (the shared MottyGfx feet, 50_motty_kb_gfx.js: the engine's own blob shadow does not show);
     // rounder props at 1.35 (not 1.5): pays for the landmarks, the trees and their shadows within the budget
-    1: { props: { seg: 1.35 }, shadow: { k: 0.9, tint: '#6a4a72' }, grade: { exposure: 0.92, sat: 1.04, contrast: 0.68, tint: '#ffe0bc', tintK: 0.62 }, haze: { k: 0.13 },
+    1: { props: { seg: 1.35 }, shadow: { k: 0.9, tint: '#6a4a72' }, grade: { exposure: 0.92, sat: 1.04, contrast: 0.68, tint: '#ffe0bc', tintK: 0.47 }, haze: { k: 0.13 },
       gfx: { feet: { col: '#3e2414', castCol: '#5a3828' }, outline: true } },
     // Riley-O in Kentucky (spring, bluegrass, white rails, blossoms): a fresh spring sun, richer colour, strong soft
     // shadows with a cool fill, less haze, contact shadows at everyone's feet
@@ -22754,7 +22852,7 @@ const MOTTY_LOOK = {
     0: { grade: { exposure: 1.05, sat: 1.02, contrast: 0.64, tint: '#ffe8cc', tintK: 0.5 }, light: { liftNight: '#30395e' }, w0gfx: true, gfx: { outline: true, auto: false } },
     // Erma-O and the Dogs (and Dog's Life, the same house): World 6's graphics pass (w6gfx, read by MOTTY_W6.gfx()) and
     // the shared MottyGfx shadows under feet and the deeper see-through outline
-    6: { grade: { sat: 1.1, contrast: 0.64, tint: '#f2f6ff', tintK: 0.3 }, haze: { k: 0.03 }, w6gfx: true, gfx: { feet: true, outline: true } },
+    6: { grade: { exposure: .91, sat: 1.08, contrast: 0.64, tint: '#f2f6ff', tintK: 0.3 }, haze: { k: 0.03 }, w6gfx: true, gfx: { feet: true, outline: true } },
     161: { grade: { sat: 1.02, contrast: 0.62, tint: '#ffe8cc', tintK: 0.5 }, gfx: { feet: true, outline: true } },
     // Megan-O at Home: World 3's graphics pass (w3gfx, read by MOTTY_W3.gfx()) on the shared MottyGfx shadows
     3: { grade: { sat: 1.06, contrast: 0.66, tint: '#ffe6cc', tintK: 0.5 }, haze: { k: 0.05 }, w3gfx: true, gfx: { feet: { col: '#3e5c2c', castCol: '#4e7038', castA: 0.45 }, outline: true } },
@@ -24366,6 +24464,258 @@ const MottyLines = {
   BurnsPlayScene.prototype.update = function (dt) { const r = PU.apply(this, arguments); try { if (this.state === 'play' && !this.paused && this.mottyLater) MottyLines.tick(this, dt); } catch (e) { /* a nicety */ } return r; };
 }
 
+/* ---- 51_motty_animals.js ---- */
+// Small animal details share the cast atlas. Eyes are painted over a single
+// convex surface so the pupil, rim and catchlights never separate in profile.
+for (const [name,base,tint] of [['hazel','#58311f','#ffc073'],['jade','#155653','#b8ed83']]) {
+  BURNS_ATLAS.addPattern(name, x => {
+    const iris=x.createLinearGradient(0,22,0,110);
+    iris.addColorStop(0,'#211827'); iris.addColorStop(.53,base); iris.addColorStop(1,tint);
+    x.fillStyle='#201625'; x.fillRect(0,0,128,128);
+    const oval=(cx,cy,w,h,c)=>{
+      x.beginPath(); x.ellipse(cx,cy,w,h,0,0,TAU); x.fillStyle=c; x.fill();
+    };
+    oval(64,66,51,50,iris); oval(64,59,33,40,'#171321');
+    oval(45,39,13,15,'#ffffff'); oval(81,79,6,6,'#fff3d7');
+  });
+}
+function mottyPetEye(m, x, y, z, width, height, tilt, jade=false) {
+  const uv=BURNS_ATLAS.pattern(jade?'jade':'hazel');
+  m.push(); m.tf(x,y,z,tilt);
+  m.color('#211728',0).shine(1);
+  m.ellipsoid(0,0,0,width,height,width*.46,{
+    seg:m.lo?6:10, rings:m.lo?4:6,
+    uvFn:(a,b)=>[lerp(uv.u0,uv.u1,.5+a/(2*width)),lerp(uv.v0,uv.v1,.5-b/(2*height))]
+  });
+  m.pop();
+}
+
+// Rows along +Z: depth, centre height, lateral and vertical radii, optional paint.
+// Analytic normals follow both the silhouette and the rise of the spine.
+function mottyFur(m, rows, n, pattern) {
+  const base=m.c, reg=pattern && BURNS_ATLAS.pattern(pattern);
+  const colors=rows.map(r=>r[4]?burnsRGB(r[4]):base);
+  m.grid(n,rows.length,true,(i,j,o)=>{
+    const a=i*TAU/n, dx=Math.sin(a), dy=Math.cos(a);
+    const [z,y,w,h]=rows[j], u=rows[Math.max(0,j-1)], v=rows[Math.min(rows.length-1,j+1)];
+    o.p[0]=w*dx; o.p[1]=y+h*dy; o.p[2]=z;
+    const nx=dx*(h||1), ny=dy*(w||1);
+    const nz=-((v[2]-u[2])*dx*nx+(v[1]-u[1]+(v[3]-u[3])*dy)*ny)/(v[0]-u[0]);
+    const l=Math.hypot(nx,ny,nz);
+    o.n[0]=nx/l; o.n[1]=ny/l; o.n[2]=nz/l;
+    const c=colors[j], k=.904+.099*dy;
+    o.col=[c[0]*k,c[1]*k,c[2]*(.95+.05*dy)];
+    if(reg) o.uv=[lerp(reg.u0,reg.u1,j/(rows.length-1)),lerp(reg.v0,reg.v1,Math.abs(2*i/n-1))];
+  });
+}
+
+function mottyGoatFace(m, spec) {
+  const fur=spec.fur||'#f4f0e6', nose=spec.nose||'#c98f86', horn=spec.horn||'#a88a67';
+  m.color(fur,0).shine(1);
+  mottyFur(m,[[-.123,.086,0,0],[-.097,.087,.078,.089],[-.032,.08,.108,.114],
+    [.038,.079,.107,.107],[.102,.065,.084,.078],[.174,.032,.059,.059],
+    [.214,.018,.054,.044,nose],[.242,.019,.046,.032,nose],[.252,.023,0,0,nose]],m.lo?9:16);
+  for (const side of [-1,1]) {
+    mottyPetEye(m,side*.081,.102,.093,.028,.031,side*.73);
+    m.color('#3d2630'); m.ellipsoid(side*.022,.03,.244,.01,.007,.004,{seg:6,rings:4});
+    m.color(shade(fur,-.37)); m.limb(side*.056,.142,.093,side*.087,.139,.068,.006,.003,{seg:5,ends:false});
+    m.color(horn); m.limb(side*.045,.15,-.014,side*.064,.239,-.047,.026,.017,{seg:7,ends:false});
+    m.color(shade(horn,.22)); m.limb(side*.064,.238,-.047,side*.087,.288,-.127,.018,.002,{seg:7,ends:false});
+  }
+  m.color(spec.beard||shade(fur,-.2));
+  m.limb(0,-.012,.17,0,-.122,.135,.034,.003,{seg:8,ends:false});
+  if (!m.lo) for(const s of [-1,1]) {
+    m.limb(s*.021,-.009,.162,s*.026,-.096,.12,.018,.002,{seg:5,ends:false});
+    m.color(shade(fur,-.105)); m.limb(s*.016,.181,.018,s*.034,.158,.084,.019,.002,{seg:7,ends:false});
+  }
+}
+
+// Both cats use the same skeleton, marks, paws and curved tail, including in calls.
+function mottyTabby(spec) {
+  const scale=spec.size||.5, body=mottyQuadBody(scale,spec.legs||.92), B=BURNS_BONES;
+  const fur=spec.fur||'#ec9846', cream=spec.fur2||'#fff1d7', stripe=spec.stripe||'#a84c24';
+  const build=lo=>{
+    const m=new BurnsMesh(4000); m.lo=lo;
+    m.push(); m.tf(0,0,0,0,0,0,scale,scale,scale);
+    const spot=(x,y,z,w,h,d)=>m.ellipsoid(x,y,z,w,h,d,{seg:lo?6:9,rings:lo?4:6});
+    const line=(x,y,z,X,Y,Z,r,R)=>m.limb(x,y,z,X,Y,Z,r,R,{seg:lo?5:7,ends:false});
+    m.setBone(B.HIPS); m.color(fur).shine(1);
+    mottyFur(m,[[-.358,.04,0,0],[-.31,.04,.118,.115],[-.217,.04,.16,.153],
+      [-.09,.035,.145,.155],[.041,.035,.138,.145],[.14,.04,0,0]],lo?8:14);
+    m.color(stripe);
+    for(let i=0;i<3;i++) spot(0,.175,-.218+.078*i,.091,.023,.022);
+    m.setBone(B.CHEST); m.color(fur);
+    mottyFur(m,[[-.15,.035,0,0],[-.081,.039,.145,.15],[.05,.059,.156,.167],[.15,.071,.135,.15],[.227,.073,.086,.106,cream],[.257,.06,0,0,cream]],lo?8:14);
+    m.color(cream); spot(0,.018,.174,.111,.137,.076);
+    m.setBone(B.HEAD); m.color(fur);
+    mottyFur(m,[[-.132,.111,0,0],[-.094,.114,.119,.11],[.002,.103,.166,.142],
+      [.071,.095,.158,.136],[.117,.09,.125,.108],[.147,.087,.082,.069],[.16,.083,0,0]],lo?10:18);
+    for(const s of [-1,1]){
+      // Cupped ears with rosy interiors and a dark leading edge.
+      m.color(stripe); line(s*.099,.194,.009,s*.139,.312,-.018,.064,.003);
+      m.color('#ea907e'); m.poly([[s*.064,.208,.059],[s*.142,.207,.056],[s*.137,.288,.003]],null,[0,.18,-.2]);
+      m.color(cream); spot(s*.033,.06,.145,.057,.044,.035);
+      mottyPetEye(m,s*.071,.118,.137,.039,.046,s*.41,true);
+      m.color(stripe); line(s*.027,.224,.068,s*.045,.177,.139,.016,.002);
+      for (let i=0;i<2;i++) line(s*.157,.074+i*.031,.05,s*.117,.053+i*.028,.123,.01,.002);
+      if (!lo) for(let i=-1;i<=1;i++){
+        m.color('#fff1db'); line(s*.056,.058+i*.01,.168,s*.193,.062+i*.033,.156,.0025,.0009);
+      }
+      m.color('#60303b'); line(0,.056,.181,s*.027,.047,.179,.003,.001);
+    }
+    m.color('#ab4e5b'); spot(0,.084,.181,.02,.014,.011);
+    m.color(stripe); line(0,.231,.068,0,.164,.143,.016,.003);
+    if(spec.hat && typeof MottyStoryLook!=='undefined') MottyStoryLook.buildHatOnDog(m,spec.hat,1.1,lo);
+    for(const [upper,lower,hind] of [[B.UARM_L,B.FARM_L,false],[B.UARM_R,B.FARM_R,false],[B.THIGH_L,B.SHIN_L,true],[B.THIGH_R,B.SHIN_R,true]]){
+      m.setBone(upper); m.color(fur);
+      if(hind) spot(0,-.023,0,.078,.119,.106);
+      line(0,0,0,0,-body.L1,0,.059,.041);
+      m.setBone(lower); spot(0,0,0,.043,.046,.047);
+      line(0,0,0,0,-body.L2,0,.04,.032);
+      m.color(cream); line(0,-body.L2+.053,0,0,-body.L2,0,.037,.034);
+      spot(0,-body.L2-(hind ? .043:.009),.017,.047,.042,.067);
+    }
+    m.setBone(B.TAIL); m.color(fur);
+    const trail=[[0,0,0],[0,.082,-.08],[.008,.19,-.104],[.03,.251,-.09],[.058,.311,-.045],[.083,.347,.018],[.11,.336,.062]];
+    for(let i=1;i<trail.length;i++){
+      m.color(i%2?fur:stripe);
+      line(...trail[i-1],...trail[i],.038-.002*i,.036-.002*i);
+      spot(...trail[i],.037-.002*i,.037-.002*i,.037-.002*i);
+    }
+    m.pop(); return m.geo();
+  };
+  const geo=build(false), lod=build(true), joints=BurnsAO.joints(body,MOTTY_QUAD_PARENT,BURNS_NB);
+  for(const g of [geo,lod]) BurnsAO.bake(g.data,0,g.nv,g.idx,0,g.count,{joints,res:30,k:.67});
+  return {geo,lod,far:lod,nb:BURNS_NB,body,headY:body.headY,height:body.height,spec,parent:MOTTY_QUAD_PARENT,
+    anims:MOTTY_QUAD_ANIMS,playerH:body.height,playerR:.3*scale,quad:true};
+}
+
+// A single coat map wraps over the ribs. No overlapping dark blobs on the flanks.
+BURNS_ATLAS.addPattern('holstein', ctx=>{
+  ctx.fillStyle='#302937';
+  for(const [x,y,r] of [[16,74,31],[68,108,31],[101,64,21],[61,47,13]]){
+    ctx.beginPath();
+    for(let i=0;i<36;i++){
+      const a=TAU*i/36, d=r*(1+.13*Math.cos(3*a)+.09*Math.sin(5*a));
+      ctx.lineTo(x+d*Math.cos(a),y+d*Math.sin(a));
+    }
+    ctx.fill();
+  }
+});
+
+function mottyHerdAnimal(m, x, z, scale, col, cow=false, donkey=false) {
+  m.push(); m.tf(x,0,z,donkey?Math.PI:0,0,0,scale,scale,scale);
+  const dark='#422e33', foot='#372b33';
+  const len=cow ? .93:.556, w=cow ? .535:.288, y=cow ? .936:.736, h=cow ? .454:.303;
+  m.color(col,0).shine(1);
+  mottyFur(m,[-1,-.88,-.65,-.12,.5,.85,1].map((k,i)=>{
+    const r=[0,.67,.96,1,.91,.62,0][i];
+    return [k*len,y+.051*Math.cos(k*4),w*r,h*r];
+  }),10,cow?'holstein':null);
+  for (const s of [-1,1]) for(const end of [-1,1]) {
+    const px=w*s*.61,pz=len*end*.602, r=w*.204;
+    m.color(col); m.limb(px,y-.065,pz,px,y*.38,pz+.028,r*1.4,r*.69,{seg:7,ends:false});
+    m.color(cow?'#51434b':shade(col,-.14)); m.limb(px,y*.414,pz+.028,px,.069,pz,r*.72,r*.58,{seg:6,ends:false});
+    m.color(foot); m.cyl(px,0,pz,r*.91,r*.64,.106,7);
+  }
+  m.color(shade(col,-.12));
+  m.limb(0,y+.05,len*.51,0,cow?1.24:1.124,cow ? .904:.605,w*.65,w*.413,{seg:9,ends:false});
+  if (cow) {
+    m.color('#fff2df');
+    mottyFur(m,[[.676,1.25,0,0],[.8,1.27,.22,.216],[.986,1.25,.298,.302],
+      [1.131,1.216,.263,.277],[1.217,1.132,.201,.192],[1.276,1.04,.228,.158,'#d47876'],
+      [1.362,1.049,.216,.139,'#ffaca0'],[1.408,1.051,0,0,'#ea9487']],12);
+    for(const s of [-1,1]) {
+      m.color('#47303b'); m.ellipsoid(s*.097,1.082,1.387,.036,.044,.016,{seg:6,rings:4});
+      m.color(dark); m.limb(s*.205,1.374,.954,s*.477,1.375,.891,.104,.042,{seg:7});
+      m.color('#d5797a'); m.ellipsoid(s*.355,1.379,1.002,.085,.044,.023,{seg:7,rings:4});
+      m.color('#e4b174'); m.limb(s*.155,1.446,.954,s*.237,1.625,.94,.067,.003,{seg:7,ends:false});
+      mottyPetEye(m,s*.16,1.284,1.205,.063,.073,s*.68);
+    }
+    m.color('#c53744'); m.limb(0,1.025,.712,0,1.08,.799,.302,.276,{seg:10,ends:false});
+    m.color('#efab27').shine(2); m.cyl(0,.778,.973,.095,.057,.139,9);
+    m.color(dark); m.limb(0,1.105,-.833,.061,.434,-1.035,.03,.022,{seg:6,ends:false});
+    m.limb(.061,.46,-1.035,.092,.253,-1.062,.053,.007,{seg:6,ends:false});
+  } else {
+    m.push(); m.tf(0,1.066,.638,0,0,0,1.47,1.47,1.47);
+    if(donkey) {
+      m.color(col); mottyFur(m,[[-.15,.08,0,0],[0,.12,.122,.135],[.083,.09,.12,.135],[.229,.009,.085,.068,'#ead7ba'],[.26,.01,0,0]],10);
+      for(const s of [-1,1]) {
+        mottyPetEye(m,s*.089,.135,.118,.028,.036,s*.64);
+        m.color(col); m.limb(s*.05,.198,-.013,s*.131,.427,-.083,.043,.022,{seg:6});
+      }
+    } else {
+      mottyGoatFace(m,{fur:col});
+      for(const s of [-1,1]) {
+        m.color(shade(col,-.19)); m.limb(s*.073,.117,0,s*.226,.083,-.017,.04,.011,{seg:6});
+      }
+    }
+    m.pop(); m.color(col); m.limb(0,.801,-.48,.027,.99,-.63,.062,.013,{seg:6});
+  }
+  m.pop();
+}
+
+// Birds are built facing +Z so the crossing, the drive and the lake walk
+// can share silhouettes without changing their path or collision length.
+function mottyBird(m,kind,x,z,s,body,sideways=false) {
+  m.push(); m.tf(x,0,z,sideways?Math.PI/2:0,0,0,s,s,s);
+  const hen=kind==='hen', swan=kind==='swan', duck=kind==='duck';
+  const h=hen ? .315:swan ? .193:duck ? .222:.42, w=hen ? .196:duck ? .185:.27, d=w*1.57;
+  const orange='#f18724', ink='#282438';
+  m.color(body,0).shine(1);
+  mottyFur(m,[[-d*1.39,h+w*(hen?1.04:.72),0,0],[-d,h+w*.31,w*.45,w*.43],
+    [-d*.45,h,w*.91,w*.842],[.03,h,w,w*.946],[d*.56,h+.038,w*.82,w*.85],
+    [d*.88,h+.052,w*.48,w*.502],[d,h+.06,0,0]],9);
+  const y=hen ? .56:swan ? .86:duck ? .428:.984, front=hen ? .18:duck ? .214:.401;
+  const r=hen ? .123:duck ? .141:.122;
+  m.color(hen||swan||duck?body:ink);
+  if (swan || (!hen && !duck)) {
+    const curve=swan ? [[.22,.218,.135],[.36,.271,.104],[.493,.203,.074],[.644,.201,.062],[.776,.27,.065],[.862,.376,.077]]
+      : [[.451,.195,.127],[.627,.249,.089],[.864,.284,.074],[.982,.373,.087]];
+    m.grid(8,curve.length,true,(i,j,o)=>{
+      const [yy,zz,rad]=curve[j], a=i*TAU/8;
+      o.p[0]=Math.sin(a)*rad; o.p[1]=yy; o.p[2]=zz+Math.cos(a)*rad;
+      o.n[0]=Math.sin(a); o.n[1]=.12; o.n[2]=Math.cos(a);
+    });
+  }
+  m.ellipsoid(0,y,front,r,r,r*1.14,{seg:9,rings:6});
+  m.color(orange); m.ellipsoid(0,y-.017,front+r*1.36,.063,hen ? .036:.031,r*.821,{seg:7,rings:4});
+  if(hen) {
+    m.color('#c51d35'); for(let i=0;i<3;i++) m.ellipsoid(0,y+.116,front-.064+i*.05,.029,.066-i*.009,.037,{seg:6,rings:4});
+    m.ellipsoid(0,y-.073,front+.102,.029,.043,.03,{seg:6,rings:4});
+  }
+  for (const sign of [-1,1]) {
+    if(!hen && !swan && !duck) {
+      m.color('#fff4d8'); m.ellipsoid(sign*.093,y-.018,front+.03,.033,.061,.082,{seg:8,rings:5});
+    }
+    mottyPetEye(m,sign*r*.743,y+.023,front+r*.735,.031,.039,sign*.72);
+    m.push(); m.tf(sign*w*.804,h+.043,-d*.245,0,swan ? .349:.19);
+    m.color(shade(body,-.17));
+    mottyFur(m,[[-d,h*.19,0,0],[-d*.43,0,w*.218,w*.44],[.03,0,w*.27,w*.589],[d*.627,.029,0,0,body]],7);
+    m.pop();
+    if(!swan && !duck){
+      const stride=sign*.044;
+      m.color(orange); m.limb(sign*w*.386,h*.6,0,sign*w*.414,.04,stride,.026,.019,{seg:5,ends:false});
+      m.ellipsoid(sign*w*.414,.025,stride+.044,.049,.023,.093,{seg:6,rings:3});
+    }
+  }
+  // Broken, tapered ripples leave the actual lake visible between the birds.
+  if (swan) {
+    m.color('#d6f6ff',.16).shine(1);
+    for (const side of [-1,1]) for (let j=0; j<2; j++) {
+      const rx=.34+.082*j, rz=.56+.117*j;
+      const point=(a,edge)=>[side*(rx+edge)*Math.sin(a),.028,rz*Math.cos(a)-.056];
+      for (let i=0; i<7; i++) {
+        const a=.29+j*.24+i*.327, b=a+.327;
+        m.poly([point(a,0),point(b,0),point(b,.026*Math.sin(b)),point(a,.026*Math.sin(a))],null,[0,-1,0]);
+      }
+    }
+    m.emissive(0);
+  }
+  m.shine(0);
+  m.pop();
+}
+
 /* ---- 51_motty_scenery.js ---- */
 const MOTTY_WINTER_SKY = { zen: '#3f86e6', hor: '#d8ecff', fog: '#e4f0ff', fogD: 0.0042, fogH: 0.05, haze: 0.35, fogMax: 0.55, sun: [150, 42], sunCol: '#fff6e4', sunSize: 0.0022, moon: [30, -10], moonK: 0, stars: 0,
   mtnCol: '#a8bcdc', mtnH: 2.6, city: [0, 0], cityCol: '#000000', cityK: 0, sky: '#bcd4f8', gnd: '#dfe8f6', key: '#fff2de', keyK: 0.95, emB: 1.15, rim: '#ffffff',
@@ -24415,10 +24765,24 @@ function mottySnowbank(api, x, z, len, h, yaw) {
     return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.0, hz: len / 2, y0: 0, y1: h }] };
   }, { yaw: yaw || 0 });
 }
+function mottySnowSmile(m,y,z,r) {
+  const coal='#26223a';
+  m.color(coal,0).shine(1);
+  for (let i=-2; i<=2; i++) {
+    const x=i*.18, dy=-.43+x*x;
+    m.ball(r*x,y+r*dy,z+r*Math.sqrt(1-x*x-dy*dy),.069*r,{seg:6,rings:3});
+  }
+  for (const side of [-1,1]) {
+    m.color('#f09887'); m.ellipsoid(side*r*.53,y-.14*r,z+.807*r,.147*r,.073*r,.065*r,{seg:6,rings:4});
+    m.color('#fcffff',.25); m.ball(side*r*.32-.026*r,y+.292*r,z+.957*r,.035*r,{seg:5,rings:3});
+  }
+  m.emissive(0);
+}
 function mottySnowman(api, x, z, yaw) {
   api.mesh(x, z, m => {
     m.color(MOTTY_SNOW).shine(1); m.ball(0, 0.5, 0, 0.55, { seg: 14, rings: 10 }); m.ball(0, 1.25, 0, 0.4, { seg: 14, rings: 10 }); m.ball(0, 1.82, 0, 0.3, { seg: 14, rings: 10 });
     m.color('#1a1a22'); for (const sx of [-0.1, 0.1]) m.ball(sx, 1.9, 0.26, 0.035, { seg: 6, rings: 4 }); for (let i = 0; i < 3; i++) m.ball(0, 1.12 + i * 0.16, 0.39, 0.035, { seg: 6, rings: 4 });
+    mottySnowSmile(m,1.82,0,.30);
     m.color('#ff7a1a'); m.limb(0, 1.82, 0.26, 0, 1.8, 0.48, 0.04, 0.008, { seg: 6 });
     m.color('#e8364a'); m.push(); m.tf(0, 1.55, 0); m.torus(0, 0, 0, 0.3, 0.06, { seg: 14, tseg: 5 }); m.pop(); m.limb(0.15, 1.52, 0.24, 0.2, 1.2, 0.3, 0.05, 0.05, { seg: 5 });
     m.color('#2a2a3a'); m.roundCyl(0, 2.02, 0, 0.22, 0.04, 0.01); m.roundCyl(0, 2.04, 0, 0.15, 0.26, 0.02);
@@ -25482,25 +25846,106 @@ function mottyBoards(rect, room, base, edge, step = 0.5, vertical = false) {
   }
 }
 
-// Build foliage once per prototype. Pin both poles, vary the silhouette and
-// bake cooler inner leaves and sunlit tips into the existing vertex colours.
-function mottyCanopy(m, x, y, z, rx, ry = rx, rz = rx) {
-  const seg = m.lo ? 7 : 11, rows = m.lo ? 5 : 7;
-  const c = m.c, seed = x * 3.17 + z * 1.61 + y;
-  m.grid(seg, rows + 1, true, (i, j, o) => {
-    const a = TAU * (i + (j % 2) * 0.32) / seg, b = Math.PI * j / rows;
-    const h = Math.cos(b), w = Math.sin(b), dx = Math.sin(a), dz = Math.cos(a);
-    const curl = Math.sin(a * 3 + seed + b) * 0.65 + Math.cos(5 * a - b * 4) * 0.35;
-    const fan = w * (1 + curl * 0.19 - h * 0.08);
-    o.p[0] = x + rx * dx * fan;
-    o.p[1] = y + ry * (h + w * curl * 0.14);
-    o.p[2] = z + rz * dz * fan;
-    const tilt = b + w * curl * 0.45;
-    o.n[0] = dx * Math.sin(tilt); o.n[1] = Math.cos(tilt); o.n[2] = dz * Math.sin(tilt);
-    const light = 0.88 + 0.16 * h + 0.12 * curl * w;
-    o.col = [Math.min(255, c[0] * light), Math.min(255, c[1] * (light + 0.03)),
-      Math.min(255, c[2] * (0.9 - h * 0.04 + curl * w * 0.075))];
+// Paint once in the shared mipmapped atlas. The translucent strokes let the
+// instance tint (apple green, pink blossom, fall gold) show through.
+BURNS_ATLAS.addPattern('leafLight', (ctx, rand) => {
+  for (let i=0; i<245; i++) {
+    const x=rand()*128, y=rand()*128, a=rand()*TAU, r=1.6+rand()*3;
+    for (let k=0; k<5; k++) {
+      const t=a+k*1.32, px=x+r*Math.cos(t), py=y+.75*r*Math.sin(t);
+      ctx.fillStyle=k<2 ? 'rgba(11,29,49,.17)' : k===2 ? 'rgba(255,248,191,.19)' : 'rgba(255,255,214,.08)';
+      ctx.beginPath(); ctx.ellipse(px,py,r*.8,r*.4,t,0,TAU); ctx.fill();
+    }
+  }
+});
+BURNS_ATLAS.addPattern('bark', (ctx, rand) => {
+  for (let i=0; i<94; i++) {
+    const x=rand()*128, y=rand()*146-18;
+    ctx.strokeStyle=i%3 ? 'rgba(48,18,25,.31)' : 'rgba(252,193,130,.22)';
+    ctx.lineWidth=.6+rand()*2.8;
+    ctx.beginPath(); ctx.moveTo(x,y); ctx.quadraticCurveTo(x+rand()*6-3,y+7,x+rand()*4-2,y+rand()*31+8); ctx.stroke();
+  }
+});
+
+function mottyTreeTrunk(m, s, bark='#795035') {
+  m.push(); m.tf(0,0,0,0,0,0,s,s,s); m.color(bark,0).shine(0);
+  if (m.lo) m.limb(0,0,0,.06,2.42,0,.25,.115,{seg:5,ends:false});
+  else {
+    // A flared, fluted base with a slight bend and an open fork under the crown.
+    const reg=BURNS_ATLAS.pattern('bark');
+    m.grid(10,5,true,(i,j,o)=>{
+      const a=TAU*i/10, r=[.425,.264,.19,.17,.092][j]*(1-(i%2)*[.46,.17,.04,.03,.02][j]);
+      o.p[0]=Math.sin(a)*r+[0,0,.036,-.017,.19][j]; o.p[1]=[-.03,.29,1.15,1.64,2.64][j]; o.p[2]=Math.cos(a)*r;
+      o.n[0]=Math.sin(a); o.n[1]=j===0 ? .35:.09; o.n[2]=Math.cos(a);
+      o.uv=[lerp(reg.u0,reg.u1,Math.abs(i-5)/5),lerp(reg.v1,reg.v0,j/4)];
+    });
+  }
+  for (let i=0;i<(m.lo?2:4);i++) {
+    const a=i*2.54+.24, x=Math.cos(a), z=Math.sin(a), y=1.31+i*.17;
+    m.limb(0,y,0,.62*x,y+.48,.62*z,.124,.078,{seg:5,ends:false});
+    m.limb(.62*x,y+.48,.62*z,.94*x,y+1.12,.94*z,.081,.032,{seg:4,ends:false});
+  }
+  m.pop();
+}
+
+// Sculpt scalloped masses in a staggered grid. The same radial function places
+// the leaves on the silhouette so they stay attached to the crown.
+function mottyCanopy(m, x, y, z, rx, ry = rx, rz = rx, light = false) {
+  const coarse=m.lo || light, seg=coarse ? 7 : 12, rows=coarse ? 4 : 7;
+  const c=m.c, seed = x * 3.17 + z * 1.61 + y, reg=BURNS_ATLAS.pattern('leafLight');
+  const curl=(a,b)=>Math.sin(a*3+seed+b)*.53+Math.cos(5*a-b*4)*.34+Math.sin(7*a+5*b+seed)*.22;
+  m.grid(seg,rows+1,true,(i,j,o)=>{
+    const a=TAU*(i+(j%2)*.38)/seg, b=Math.PI*j/rows, h=Math.cos(b), w=Math.sin(b);
+    const dx=Math.sin(a), dz=Math.cos(a), lobe=curl(a,b), fan=w*(1+lobe*.245-h*.13);
+    o.p[0]=x+rx*dx*fan; o.p[1]=y+ry*(h+.205*w*lobe); o.p[2]=z+rz*dz*fan;
+    const tilt=b+w*lobe*.67;
+    o.n[0]=dx*Math.sin(tilt); o.n[1]=Math.cos(tilt); o.n[2]=dz*Math.sin(tilt);
+    const k=.85+.195*h+.144*lobe*w;
+    o.col=[Math.min(255,c[0]*(k+.067*h)),Math.min(255,c[1]*(k+.048)),Math.min(255,c[2]*(.86-.17*h+.07*w*lobe))];
+    o.uv=[lerp(reg.u0,reg.u1,.5+.48*Math.cos(2*a+.22*seed)),lerp(reg.v0,reg.v1,j/rows)];
   });
+  if (coarse) return;
+  for(let k=0;k<12;k++){
+    const j=2+k%4, a=TAU*(k+(j%2)*.38)/seg, b=Math.PI*j/rows;
+    const dx=Math.sin(a), dz=Math.cos(a), h=Math.cos(b), w=Math.sin(b), lobe=curl(a,b);
+    const fan=w*(1+lobe*.245-h*.13), trim=(k%3)*.023+.07;
+    const p=(u,v,t)=>[x+rx*(dx*(fan+t)+dz*u),y+ry*(h+.205*w*lobe+v),z+rz*(dz*(fan+t)-dx*u)];
+    const base=p(0,0,-.105);
+    for (const side of [-1,1]) {
+      const tip=p(side*.146,trim*(side+.37),.127);
+      const l=p(side*.13,-.055,.014), r=p(-side*.03,trim,.052);
+      m.c=c.map((ch,d)=>Math.min(255,ch*(side===1?1.12:.78)+(side===1 && d<2?19:0)));
+      m.poly([base,l,tip,r],null,[x,y-ry,z]);
+    }
+  }
+  m.c=c;
+}
+
+// Arching fronds with a folded centre rib, cut tips and a banded trunk.
+function mottyPalm(m,x,z,s) {
+  m.push(); m.tf(x,0,z,0,0,0,s,s,s);
+  m.color('#a87246');
+  m.grid(7,10,true,(i,j,o)=>{
+    const a=i*TAU/7, t=j/9, r=.18-.06*t+(j%2)*.012;
+    o.p[0]=.51*t*t+Math.sin(a)*r; o.p[1]=t*4.18; o.p[2]=Math.cos(a)*r;
+    o.n[0]=Math.sin(a); o.n[1]=-.17*Math.sin(a); o.n[2]=Math.cos(a);
+    o.col=burnsRGB(j%2?'#ad784e':'#714532');
+  });
+  for(let k=0;k<9;k++){
+    const a=k*2.4, t=k%3, L=1.92+.21*t, h=1.03-.36*t;
+    m.push(); m.tf(.5,4.16,0,a);
+    m.grid(3,8,false,(i,j,o)=>{
+      const f=j/7, w=(.043+.391*Math.sin(f*Math.PI))*(j%2 ? .71:1);
+      o.p[0]=w*(i-1); o.p[1]=f*(h+1.18-2.61*f)-(i===1?0:w*.42); o.p[2]=L*f;
+      o.n[0]=(i-1)*.42; o.n[1]=1; o.n[2]=(5.22*f-h-1.18)/L;
+      o.col=burnsRGB(i===1 ? (t===0?'#a1c748':'#67a940') : (j%2?'#217746':'#365e37'));
+    });
+    m.pop();
+  }
+  if (!m.lo) for(const side of [-1,1]){
+    m.color('#865032'); m.ellipsoid(.5+side*.106,4,.13,.113,.154,.123,{seg:7,rings:4});
+  }
+  m.pop();
 }
 
 // Stagger the boughs so the trunk is visible between drooping tips.
@@ -25523,7 +25968,8 @@ function mottyEvergreen(m, s, colour) {
 
 function mottyTrackTree(m, o) {
   o = o || {}; const s = o.s || 1, k = o.kind || 'round', lo = m.lo;
-  m.color('#7a4e2e'); m.limb(0, 0, 0, 0, 1.6 * s, 0, 0.22 * s, 0.15 * s, { seg: lo ? 6 : 9 });
+  if (k === 'pine') { m.color('#7a4e2e'); m.limb(0,0,0,0,1.6*s,0,.22*s,.15*s,{seg:lo?6:9}); }
+  else mottyTreeTrunk(m,s);
   const leaf = o.col || '#3e9a3a', leaf2 = shade(leaf, 0.12);
   if (k === 'pine') { mottyEvergreen(m, s, leaf); return; }
   if (k === 'elm') { m.color(leaf); mottyCanopy(m, 0, 3.6 * s, 0, 2.5 * s, 1.8 * s, 2.5 * s); m.color(leaf2); mottyCanopy(m, 0.8 * s, 4.6 * s, 0.3 * s, 1.6 * s, 1.2 * s, 1.6 * s); mottyCanopy(m, -0.9 * s, 4.2 * s, -0.4 * s, 1.5 * s, 1.1 * s, 1.5 * s); return; }
@@ -28125,6 +28571,13 @@ const MottyKitHorse = {
 };
 
 /* ---------------- props (BurnsMesh builders; origin on the ground at the prop's centre; +Z is the front) ---------------- */
+BURNS_ATLAS.addPattern('strawCut', (ctx,r)=>{
+  for(let i=0;i<540;i++){
+    const x=r()*140-20, y=r()*128;
+    ctx.strokeStyle=i%2?'rgba(158,80,29,.43)':'rgba(255,246,167,.71)';
+    ctx.lineWidth=1+r()*2; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+r()*26,y+r()*10-5); ctx.stroke();
+  }
+});
 const MottyKitProps = {
   bucket(m, o) {
     o = o || {}; const col = o.col || '#3a8ad8', r = o.r || 0.24, h = o.h || 0.36;
@@ -28163,7 +28616,11 @@ const MottyKitProps = {
   },
   bale(m) {
     m.color('#f0c85a').shine(1); m.roundBox(0, 0.25, 0, 0.9, 0.5, 0.5, 0.08);
-    m.color('#e0b040'); for (let i = 0; i < 6; i++) m.limb(-0.42, 0.06 + i * 0.075, 0.26, 0.42, 0.08 + i * 0.075, 0.26, 0.012, 0.012, { seg: 4 });
+    for(const side of [-1,1]) {
+      m.push(); m.tf(0,.25,0,side===1?0:Math.PI);
+      m.decal(0,0,.252,.799,.385,BURNS_ATLAS.pattern('strawCut'));
+      m.pop();
+    }
     m.color('#c83a2a'); for (const x of [-0.22, 0.22]) { m.roundBox(x, 0.25, 0, 0.04, 0.52, 0.52, 0.01); }
     m.shine(0); return { cols: [] };
   },
@@ -28205,10 +28662,7 @@ const MottyKitProps = {
   // a wrapped present with a ribbon and a bow; tag colour = who it's for
   present(m, o) {
     o = o || {}; const s = o.s || 0.42, col = o.col || '#e8364a', rib = o.ribbon || '#ffd23a';
-    m.color(col).shine(2); m.roundBox(0, s * 0.42, 0, s, s * 0.84, s, s * 0.08);
-    m.color(rib).shine(2); m.roundBox(0, s * 0.42, 0, s * 1.02, s * 0.86, s * 0.18, s * 0.02); m.roundBox(0, s * 0.42, 0, s * 0.18, s * 0.86, s * 1.02, s * 0.02);
-    for (const sd of [-1, 1]) { m.push(); m.tf(sd * s * 0.12, s * 0.9, 0, 0, 0, sd * 0.6); m.ellipsoid(0, 0, 0, s * 0.14, s * 0.08, s * 0.08, { seg: 10, rings: 6 }); m.pop(); }
-    m.ball(0, s * 0.88, 0, s * 0.06, { seg: 8, rings: 5 });
+    mottyGift(m,s,s*.84,s,col,rib);
     if (o.tag) { m.color(o.tag).shine(1); m.push(); m.tf(s * 0.35, s * 0.62, s * 0.52, 0.2); m.roundBox(0, 0, 0, s * 0.34, s * 0.22, 0.012, 0.01); m.pop(); }
     m.shine(0); return { cols: [] };
   },
@@ -29866,19 +30320,34 @@ const MOTTY_KITB_STRIPS = {
   // a white picket fence
   picket(m, o) { const L = o.len; m.color('#ffffff').shine(1); m.box(0, 0.45, -L / 2, 0.05, 0.08, L); m.box(0, 0.25, -L / 2, 0.05, 0.08, L); for (let z = 0; z < L; z += 0.6) m.box(0, 0.36, -z, 0.06, 0.72, 0.11); m.shine(0); },
   // rounded trees with a soft canopy
-  trees(m, o) { const r = mulberry32(o.seed || 3), L = o.len, P = o.period || 22; for (let z = 0; z < L; z += P) { const dz = -z - r() * P * 0.5, dx = (r() - 0.5) * 4, s = 0.8 + r() * 0.6; m.color('#7a5034'); m.limb(dx, 0, dz, dx, 2.0 * s, dz, 0.2 * s, 0.14 * s, { seg: 6 }); m.color(['#4aa84a', '#3e9a46', '#5ab84e'][Math.floor(r() * 3)]); m.ball(dx, 2.6 * s, dz, 1.4 * s, { seg: 10, rings: 7 }); m.ball(dx + 0.6 * s, 2.2 * s, dz + 0.3, 0.9 * s, { seg: 8, rings: 6 }); } },
-  pines(m, o) { const r = mulberry32(o.seed || 5), L = o.len, P = o.period || 14; for (let z = 0; z < L; z += P) { const dz = -z - r() * P * 0.6, dx = (r() - 0.5) * 6, s = 0.9 + r() * 0.7; m.color('#6a4a30'); m.limb(dx, 0, dz, dx, 1.0 * s, dz, 0.16 * s, 0.12 * s, { seg: 5 }); m.color('#2e7a4a'); for (let k = 0; k < 3; k++) m.cyl(dx, (0.8 + k * 1.0) * s, dz, (1.5 - k * 0.4) * s, 0.05, 1.4 * s, 9); } },
+  trees(m, o) { const r = mulberry32(o.seed || 3), L = o.len, P = o.period || 22; for (let z = 0; z < L; z += P) { const dz = -z - r() * P * 0.5, dx = (r() - 0.5) * 4, s = 0.8 + r() * 0.6; m.color('#7a5034'); m.limb(dx, 0, dz, dx, 2.0 * s, dz, 0.2 * s, 0.14 * s, { seg: 6 }); m.color(['#4aa84a', '#3e9a46', '#5ab84e'][Math.floor(r() * 3)]); mottyCanopy(m,dx,2.72*s,dz,1.6*s,1.41*s,1.48*s,true); mottyCanopy(m,dx+.72*s,2.23*s,dz+.3,.97*s,.84*s,.99*s,true); } },
+  pines(m, o) { const r = mulberry32(o.seed || 5), L = o.len, P = o.period || 14; for (let z = 0; z < L; z += P) { const dz = -z - r() * P * 0.6, dx = (r() - 0.5) * 6, s = 0.9 + r() * 0.7; m.color('#6a4a30'); m.limb(dx, 0, dz, dx, 1.0 * s, dz, 0.16 * s, 0.12 * s, { seg: 5 }); m.push(); m.tf(dx,0,dz); mottyEvergreen(m,.9*s,'#2e7a4a'); m.pop(); } },
   // houses: three looks in turn (walls, a gabled roof, a door, windows, a little lawn path)
   houses(m, o) {
     const r = mulberry32(o.seed || 9), L = o.len, P = o.period || 36, looks = [['#f4e4c8', '#c8443a'], ['#cde4f4', '#3a5a8a'], ['#f8f0d8', '#5a8a4a'], ['#f4d0d8', '#7a4a6a']], face = o.out;
     for (let z = 0, i = 0; z < L; z += P, i++) {
       const dz = -z - P * 0.5, [wall, roof] = looks[(i + (o.seed || 0)) % looks.length], w = 6 + r() * 2, d = 5;
       m.push(); m.tf(face * 2 + (face > 0 ? d / 2 : -d / 2), 0, dz, face > 0 ? -Math.PI / 2 : Math.PI / 2);
-      m.color(wall); m.roundBox(0, 1.4, 0, w, 2.8, d, 0.12);
-      m.color(roof); m.push(); m.tf(0, 2.8, 0); m.extrude([[-w / 2 - 0.3, 0], [w / 2 + 0.3, 0], [0, 1.7]], d + 0.3); m.pop();
-      m.color('#8a5a3a'); m.roundBox(0, 0.9, d / 2 + 0.02, 0.9, 1.8, 0.08, 0.05);
-      m.color('#bfe0ff', 0.25); for (const sx of [-1, 1]) m.roundBox(sx * w * 0.3, 1.6, d / 2 + 0.03, 1.1, 0.9, 0.05, 0.04); m.emissive(0);
-      m.color('#ffffff'); for (const sx of [-1, 1]) m.roundBox(sx * w * 0.3, 1.6, d / 2 + 0.05, 1.2, 0.08, 0.04, 0.02);
+      m.color(wall); m.bbox(0,1.4,0,w,2.8,d,.092,{k:1,m:1});
+      m.color(roof); m.push(); m.tf(0,2.8,0); m.extrude([[-w/2-.3,0],[w/2+.3,0],[0,1.7]],d+.34); m.pop();
+      const front=d*.5;
+      m.color('#fff2d8'); m.box(0,2.77,0,w+.53,.14,d+.28);
+      m.box(0,1.04,front,.995,2.08,.16);
+      m.color('#794834'); m.box(0,.98,front+.08,.84,1.96,.05);
+      m.color('#ad684b'); m.box(w*.231,3.68,-.14,.54,1.37,.61);
+      m.color('#594644'); m.box(w*.231,4.366,-.14,.64,.164,.713);
+      for (const side of [-1,1]) {
+        const X=side*w*.31;
+        m.color('#38516b'); m.box(X,1.61,front,1.425,1.19,.137);
+        m.color('#8ebfd2',.08); m.box(X,1.61,front+.062,1.295,1.06,.042);
+        m.color('#ffefd3',0); m.box(X,1.61,front+.09,1.38,.069,.045);
+        m.box(X,1.61,front+.09,.061,1.11,.046); m.box(X,1.03,front+.065,1.52,.112,.207);
+        m.box(side*.744,1.076,front+.67,.104,2.1,.109);
+        m.color('#384863'); m.box(side*w*.5,1.55,.074,.053,1.061,1.394);
+        m.color('#9ec4cf'); m.box(side*(w*.5+.023),1.55,.074,.036,.949,1.26);
+      }
+      m.color(roof); m.box(0,2.142,front+.394,1.962,.159,1.06);
+      m.color('#c8b69a'); m.box(0,.101,front+.51,1.954,.202,1.154);
       m.pop();
     }
   },
@@ -29901,7 +30370,7 @@ const MOTTY_KITB_STRIPS = {
     }
   },
   hills(m, o) { const r = mulberry32(o.seed || 13), L = o.len, P = o.period || 70, face = o.out; for (let z = 0; z < L; z += P) { const s = 8 + r() * 8; m.color(['#6ab85a', '#5aa850', '#7ac860'][Math.floor(r() * 3)]); m.ellipsoid(face * (14 + s * 0.6), -1, -z - r() * P, s, s * 0.45, s * 1.2, { seg: 14, rings: 8 }); } },
-  palms(m, o) { const r = mulberry32(o.seed || 17), L = o.len, P = o.period || 26; for (let z = 0; z < L; z += P) { const dz = -z - r() * P * 0.5, dx = (r() - 0.5) * 4; m.color('#a8784a'); m.limb(dx, 0, dz, dx + 0.5, 4.2, dz, 0.2, 0.14, { seg: 6 }); m.color('#3aa84a'); for (let k = 0; k < 6; k++) { const a = k / 6 * TAU; m.push(); m.tf(dx + 0.5, 4.2, dz, a, 0.5); m.ellipsoid(0, 0, 1.0, 0.35, 0.06, 1.1, { seg: 6, rings: 4 }); m.pop(); } } },
+  palms(m, o) { const r = mulberry32(o.seed || 17), L = o.len, P = o.period || 26; for (let z = 0; z < L; z += P) { const dz = -z - r() * P * 0.5, dx = (r() - 0.5) * 4; mottyPalm(m,dx,dz,1); } },
   // the lake: buoys on the lane lines, wooded shores, cottages with docks
   buoys(m, o) { const L = o.len, P = o.period || 20; for (let z = 0; z < L; z += P) { m.color(Math.floor(z / P) % 2 ? '#ff5a3a' : '#ffffff').shine(1); m.ball(0, 0.2, -z, 0.3, { seg: 10, rings: 7 }); m.color('#ffffff'); m.limb(0, 0.3, -z, 0, 0.9, -z, 0.04, 0.04, { seg: 5 }); m.shine(0); } },
   shore(m, o) { const L = o.len, r = mulberry32(o.seed || 21); m.color('#c8b48a'); m.box(0, 0.08, -L / 2, 3, 0.16, L); m.color('#4a9a4a'); m.box(o.out * 5, 0.12, -L / 2, 8, 0.24, L); for (let z = 0; z < L; z += 9) { const s = 0.8 + r() * 0.6, dx = o.out * (4 + r() * 5); m.color('#2e7a4a'); for (let k = 0; k < 3; k++) m.cyl(dx, (0.8 + k * 0.9) * s, -z, (1.3 - k * 0.35) * s, 0.05, 1.3 * s, 8); } },
@@ -29930,7 +30399,7 @@ const MOTTY_KITB_SCENERY = {
 const MOTTY_KITB_THINGS = {
   star(m) { m.color('#ffd23a', 0.5).shine(3); m.push(); m.tf(0, 1.2, 0); m.extrude(mottyKitBStarPts(0.55, 0.25), 0.18); m.pop(); m.emissive(0).shine(0); },
   juice(m) { m.color('#ff8a1a', 0.25).shine(2); m.roundBox(0, 1.0, 0, 0.5, 0.8, 0.5, 0.15); m.color('#ffffff'); m.roundBox(0, 1.0, 0.26, 0.42, 0.34, 0.02, 0.05); m.color('#ffb84a'); m.ball(0, 1.04, 0.28, 0.1, { seg: 8, rings: 5 }); m.color('#3aa84a'); m.roundCyl(0, 1.4, 0, 0.14, 0.18, 0.04); m.emissive(0).shine(0); },
-  present(m) { m.color('#e8364a').shine(1); m.roundBox(0, 1.0, 0, 0.7, 0.6, 0.7, 0.06); m.color('#ffd23a'); m.box(0, 1.0, 0, 0.74, 0.62, 0.14); m.box(0, 1.0, 0, 0.14, 0.62, 0.74); m.ball(0, 1.34, 0, 0.12, { seg: 8, rings: 5 }); m.shine(0); },
+  present(m) { m.push(); m.tf(0,.7,0); mottyGift(m,.7,.6,.7,'#e8364a','#ffd23a'); m.pop(); },
   // a generic "find" by the road: a woven basket of goodies
   find(m) { m.color('#c89a5a'); m.lathe([[0, 0.7], [0.35, 0.7], [0.45, 1.05], [0.42, 1.08]], { seg: 14 }); m.color('#8a5a2a'); m.push(); m.tf(0, 1.06, 0, 0, 0, Math.PI / 2); m.torus(0, 0, 0, 0.4, 0.03, { seg: 14, tseg: 4, sy: 1 }); m.pop(); m.color('#e8364a'); for (let i = 0; i < 4; i++) m.ball(Math.cos(i * 1.6) * 0.18, 1.06, Math.sin(i * 1.6) * 0.18, 0.11, { seg: 8, rings: 5 }); m.color('#4ab84a'); m.ellipsoid(0, 1.12, 0, 0.18, 0.05, 0.12, { seg: 8, rings: 4 }); },
   flower(m) { m.color('#3aa84a'); m.limb(0, 0, 0, 0, 1.0, 0, 0.04, 0.03, { seg: 5 }); m.color('#ff7ab4'); for (let i = 0; i < 6; i++) m.ball(Math.cos(i) * 0.18, 1.05, Math.sin(i) * 0.18, 0.13, { seg: 7, rings: 5 }); m.color('#ffd23a'); m.ball(0, 1.08, 0, 0.12, { seg: 8, rings: 5 }); },
@@ -29939,8 +30408,8 @@ const MOTTY_KITB_THINGS = {
   puddle(m) { m.color('#6aa8e8', 0.1).shine(3); m.ellipsoid(0, 0.02, 0, 1.3, 0.02, 0.9, { seg: 16, rings: 4 }); m.emissive(0).shine(0); },
   pothole(m) { m.color('#2a2a30'); m.ellipsoid(0, 0.02, 0, 0.8, 0.02, 0.6, { seg: 14, rings: 4 }); m.color('#6a6a72'); m.push(); m.tf(0, 0.03, 0, 0, 0, 0, 1, 1, 0.75); m.torus(0, 0, 0, 0.8, 0.07, { seg: 16, tseg: 4, sy: 0.4 }); m.pop(); },
   // a mother duck and her ducklings, waddling across (the kit moves them sideways)
-  ducks(m) { for (let i = 0; i < 4; i++) { const s = i ? 0.55 : 1, x = -i * 0.55; m.color(i ? '#ffe04a' : '#ffffff'); m.ellipsoid(x, 0.22 * s, 0, 0.28 * s, 0.2 * s, 0.2 * s, { seg: 10, rings: 6 }); m.ball(x + 0.22 * s, 0.42 * s, 0, 0.13 * s, { seg: 8, rings: 6 }); m.color('#ff9a2a'); m.ellipsoid(x + 0.36 * s, 0.4 * s, 0, 0.08 * s, 0.03 * s, 0.05 * s, { seg: 6, rings: 3 }); } },
-  goose(m) { m.color('#f4f4f0'); m.ellipsoid(0, 0.45, 0, 0.45, 0.3, 0.3, { seg: 10, rings: 6 }); m.color('#2a2a2a'); m.limb(0.3, 0.55, 0, 0.42, 1.0, 0, 0.07, 0.06, { seg: 6 }); m.ball(0.45, 1.05, 0, 0.11, { seg: 8, rings: 5 }); m.color('#ff9a2a'); m.ellipsoid(0.58, 1.03, 0, 0.1, 0.03, 0.04, { seg: 6, rings: 3 }); },
+  ducks(m) { for(let i=0;i<4;i++) mottyBird(m,'duck',-i*.55,0,i ? .55:1,i?'#ffe04a':'#fff1df',true); },
+  goose(m) { mottyBird(m,'goose',0,0,1,'#ede6dc',true); },
   tractor(m) {
     const green='#2e9a4a';
     mottyCoachwork(m,[[.65,.6,-.7,1.18,.2],[.99,.75,-.7,1.3,.22],[1.43,.7,-.69,1.26,.23],[1.55,.52,-.63,1.08,.21]],green);
@@ -30004,7 +30473,6 @@ const MOTTY_KITB_HAZARD_SETS = {
   const T = MOTTY_KITB_THINGS, PI = Math.PI;
   const wheel = MottyToy.wheel;
   const lamp = (m, x, y, z, col, w, h) => { m.color(col, 0.9); m.roundBox(x, y, z, w || 0.24, h || 0.18, 0.05, 0.03); m.emissive(0); };
-  const legs4 = (m, x, z, h, r, dx, dz, col) => { m.color(col); for (const lx of [-dx, dx]) for (const lz of [-dz, dz]) m.limb(x + lx, 0, z + lz, x + lx, h, z + lz, r, r * 0.85, { seg: 5 }); };
   // a lane closed for road works: an amber arrow board on a trailer (pointing at the open lane), a striped barrier,
   // then a line of cones
   T.roadworks = (m, o) => {
@@ -30042,25 +30510,13 @@ const MOTTY_KITB_HAZARD_SETS = {
     m.shine(0);
   };
   // a goose (head toward you), used for the geese crossing
-  const goose = (m, x, z, s, col) => {
-    m.color(col || '#f4f4f0'); m.ellipsoid(x, 0.42 * s, z - 0.1 * s, 0.26 * s, 0.24 * s, 0.4 * s, { seg: 10, rings: 6 });
-    m.ellipsoid(x, 0.5 * s, z - 0.46 * s, 0.12 * s, 0.1 * s, 0.14 * s, { seg: 6, rings: 4 });
-    m.color('#2a2a2a'); m.limb(x, 0.52 * s, z + 0.2 * s, x, 0.95 * s, z + 0.32 * s, 0.07 * s, 0.055 * s, { seg: 6 }); m.ball(x, 1.0 * s, z + 0.34 * s, 0.1 * s, { seg: 8, rings: 5 });
-    m.color('#ffffff'); for (const sx of [-1, 1]) m.ball(x + sx * 0.07 * s, 0.99 * s, z + 0.34 * s, 0.05 * s, { seg: 5, rings: 3 });
-    m.color('#ff9a2a'); m.ellipsoid(x, 0.98 * s, z + 0.46 * s, 0.035 * s, 0.03 * s, 0.09 * s, { seg: 6, rings: 3 });
-    for (const sx of [-0.09, 0.09]) m.limb(x + sx * s, 0.24 * s, z - 0.1 * s, x + sx * s, 0.0, z - 0.06 * s, 0.025 * s, 0.025 * s, { seg: 4 });
-  };
+  const goose = (m,x,z,s) => mottyBird(m,'goose',x,z,s,'#ece3cf');
   T.geese = (m) => { goose(m, -0.15, -0.3, 1.05); goose(m, 0.3, -1.2, 0.95); goose(m, -0.2, -1.95, 0.9); };
   // swans on the water: a pen and two grey cygnets
   T.swans = (m) => {
-    const swan = (x, z, s, col) => {
-      m.color(col).shine(1); m.ellipsoid(x, 0.18 * s, z - 0.1 * s, 0.32 * s, 0.24 * s, 0.5 * s, { seg: 10, rings: 6 });
-      m.ellipsoid(x, 0.34 * s, z - 0.5 * s, 0.2 * s, 0.14 * s, 0.2 * s, { seg: 8, rings: 4 });
-      m.limb(x, 0.3 * s, z + 0.28 * s, x, 0.7 * s, z + 0.24 * s, 0.07 * s, 0.06 * s, { seg: 6 }); m.limb(x, 0.7 * s, z + 0.24 * s, x, 0.86 * s, z + 0.38 * s, 0.06 * s, 0.055 * s, { seg: 6 });
-      m.ball(x, 0.88 * s, z + 0.4 * s, 0.09 * s, { seg: 8, rings: 5 }); m.color('#ff7a2a'); m.ellipsoid(x, 0.86 * s, z + 0.52 * s, 0.035 * s, 0.03 * s, 0.09 * s, { seg: 6, rings: 3 }); m.shine(0);
-    };
+    const swan = (x,z,s,col) => mottyBird(m,'swan',x,z,s,col);
     swan(-0.1, -0.4, 1.2, '#ffffff'); swan(0.35, -1.4, 0.7, '#b8b4b0'); swan(-0.3, -1.95, 0.65, '#b8b4b0');
-    m.color('#d8f0ff', 0.1); m.ellipsoid(0, 0.02, -1.0, 0.9, 0.02, 1.4, { seg: 12, rings: 3 }); m.emissive(0);
+
   };
   // a little sailing boat going your way, sail out to one side
   T.sailboat = (m) => {
@@ -30129,16 +30585,7 @@ const MOTTY_KITB_HAZARD_SETS = {
   };
   // cows ambling across the road (heads toward you)
   T.cows = (m) => {
-    const cow = (cx, cz, s) => {
-      m.color('#ffffff'); m.ellipsoid(cx, 0.95 * s, cz, 0.55 * s, 0.45 * s, 0.95 * s, { seg: 10, rings: 6 });
-      m.color('#2a2a2a'); m.ellipsoid(cx + 0.22 * s, 1.05 * s, cz - 0.2 * s, 0.32 * s, 0.32 * s, 0.4 * s, { seg: 8, rings: 5 }); m.ellipsoid(cx - 0.3 * s, 0.95 * s, cz + 0.35 * s, 0.26 * s, 0.26 * s, 0.25 * s, { seg: 8, rings: 5 });
-      m.color('#ffffff'); m.ellipsoid(cx, 1.12 * s, cz + 1.0 * s, 0.26 * s, 0.26 * s, 0.32 * s, { seg: 8, rings: 5 });
-      m.color('#ffb8c0'); m.ellipsoid(cx, 1.02 * s, cz + 1.28 * s, 0.2 * s, 0.14 * s, 0.1 * s, { seg: 8, rings: 4 });
-      m.color('#2a2a2a'); for (const sx of [-1, 1]) m.ball(cx + sx * 0.12 * s, 1.24 * s, cz + 1.24 * s, 0.04 * s, { seg: 5, rings: 3 });
-      m.color('#e8e0c8'); for (const sx of [-1, 1]) m.limb(cx + sx * 0.14 * s, 1.34 * s, cz + 0.96 * s, cx + sx * 0.3 * s, 1.46 * s, cz + 0.92 * s, 0.04 * s, 0.02 * s, { seg: 4 });
-      m.color('#ffd23a').shine(2); m.ball(cx, 0.8 * s, cz + 0.88 * s, 0.09 * s, { seg: 7, rings: 5 }); m.shine(0);
-      legs4(m, cx, cz, 0.62 * s, 0.08 * s, 0.3 * s, 0.55 * s, '#3a3a3a');
-    };
+    const cow = (x,z,s) => mottyHerdAnimal(m,x,z,s,'#fff2df',true);
     cow(-0.1, -1.1, 1); cow(0.35, -3.4, 0.92);
   };
   // two round hay bales fallen off a trailer
@@ -30151,23 +30598,12 @@ const MOTTY_KITB_HAZARD_SETS = {
   };
   // chickens hurrying across
   T.chickens = (m) => {
-    const hen = (x, z, col) => {
-      m.color(col); m.ellipsoid(x, 0.3, z, 0.2, 0.2, 0.26, { seg: 8, rings: 5 }); m.ellipsoid(x, 0.36, z - 0.24, 0.1, 0.16, 0.08, { seg: 6, rings: 4 }); m.ball(x, 0.52, z + 0.16, 0.11, { seg: 7, rings: 5 });
-      m.color('#e8364a'); m.ellipsoid(x, 0.64, z + 0.16, 0.03, 0.06, 0.07, { seg: 5, rings: 3 }); m.ellipsoid(x, 0.45, z + 0.25, 0.03, 0.05, 0.03, { seg: 5, rings: 3 });
-      m.color('#ffb020'); m.ellipsoid(x, 0.52, z + 0.28, 0.03, 0.025, 0.06, { seg: 5, rings: 3 }); for (const sx of [-0.06, 0.06]) m.limb(x + sx, 0.14, z, x + sx, 0, z + 0.03, 0.018, 0.018, { seg: 3 });
-    };
+    const hen = (x,z,col) => mottyBird(m,'hen',x,z,1,col);
     hen(-0.4, -0.3, '#ffffff'); hen(0.3, -0.7, '#c8743a'); hen(-0.1, -1.3, '#ffffff'); hen(0.45, -1.8, '#e8a060');
   };
   // goats (little horns, a beard), heads toward you
   T.goats = (m) => {
-    const goat = (x, z, col, s) => {
-      m.color(col); m.ellipsoid(x, 0.72 * s, z, 0.3 * s, 0.3 * s, 0.55 * s, { seg: 9, rings: 6 }); m.limb(x, 0.85 * s, z + 0.42 * s, x, 1.05 * s, z + 0.6 * s, 0.13 * s, 0.11 * s, { seg: 6 }); m.ellipsoid(x, 1.1 * s, z + 0.72 * s, 0.13 * s, 0.13 * s, 0.2 * s, { seg: 8, rings: 5 });
-      for (const sx of [-1, 1]) m.ellipsoid(x + sx * 0.17 * s, 1.12 * s, z + 0.62 * s, 0.1 * s, 0.035 * s, 0.05 * s, { seg: 5, rings: 3 });
-      m.color('#8a7a6a'); for (const sx of [-1, 1]) m.limb(x + sx * 0.06 * s, 1.2 * s, z + 0.66 * s, x + sx * 0.1 * s, 1.36 * s, z + 0.56 * s, 0.03 * s, 0.015 * s, { seg: 4 });
-      m.color('#f4f0e8'); m.limb(x, 1.0 * s, z + 0.84 * s, x, 0.86 * s, z + 0.84 * s, 0.035 * s, 0.015 * s, { seg: 4 });
-      m.color('#2a2a2a'); for (const sx of [-1, 1]) m.ball(x + sx * 0.08 * s, 1.16 * s, z + 0.84 * s, 0.03 * s, { seg: 5, rings: 3 });
-      legs4(m, x, z, 0.48 * s, 0.05 * s, 0.17 * s, 0.33 * s, '#6a5a4a');
-    };
+    const goat = (x,z,col,s) => mottyHerdAnimal(m,x,z,s,col);
     goat(-0.2, -0.7, '#f4f0e8', 1); goat(0.45, -1.6, '#a8784a', 0.85); goat(-0.3, -2.4, '#d8d0c4', 0.75);
   };
   // fallen rocks
@@ -30179,13 +30615,12 @@ const MOTTY_KITB_HAZARD_SETS = {
     for (const sx of [-1, 1]) { m.color('#6a4a2a'); m.push(); m.tf(sx * 0.82, 0.58, -0.9, 0, 0, PI / 2); m.torus(0, 0, 0, 0.52, 0.06, { seg: 14, tseg: 4, sy: 1 }); m.pop(); m.limb(sx * 0.82, 0.58, -0.9 - 0.5, sx * 0.82, 0.58, -0.9 + 0.5, 0.025, 0.025, { seg: 3 }); m.limb(sx * 0.82, 0.08, -0.9, sx * 0.82, 1.08, -0.9, 0.025, 0.025, { seg: 3 }); }
     m.color('#d8d8e0'); for (const sx of [-0.7, 0.7]) for (const sz of [-0.1, -1.7]) m.limb(sx, 1.2, sz, sx, 2.1, sz, 0.025, 0.025, { seg: 4 });
     for (let i = 0; i < 6; i++) { m.color(i % 2 ? '#ffffff' : '#e8364a'); m.box(-0.75 + i * 0.25 + 0.125, 2.12, -0.9, 0.25, 0.05, 1.8); }
-    m.color('#9a948e'); m.ellipsoid(0, 0.95, -3.5, 0.3, 0.32, 0.6, { seg: 9, rings: 6 }); m.limb(0, 1.05, -3.95, 0, 1.3, -4.2, 0.12, 0.1, { seg: 5 }); m.ellipsoid(0, 1.32, -4.35, 0.13, 0.14, 0.22, { seg: 8, rings: 5 });
-    for (const sx of [-1, 1]) m.ellipsoid(sx * 0.1, 1.6, -4.25, 0.05, 0.2, 0.05, { seg: 5, rings: 3 });
-    legs4(m, 0, -3.5, 0.66, 0.05, 0.16, 0.38, '#7a746e');
+    mottyHerdAnimal(m,0,-3.5,1.12,'#948b85',false,true);
   };
   // a snowman standing in the road (a carrot nose, a scarf, a hat)
   T.snowman = (m) => {
     m.color('#f7faff').shine(1); m.ball(0, 0.6, -0.7, 0.68, { seg: 12, rings: 8 }); m.ball(0, 1.48, -0.7, 0.48, { seg: 12, rings: 8 }); m.ball(0, 2.16, -0.7, 0.34, { seg: 10, rings: 7 }); m.shine(0);
+    mottySnowSmile(m,2.16,-.7,.34);
     m.color('#ff8a1a'); m.limb(0, 2.16, -0.4, 0, 2.12, -0.06, 0.06, 0.01, { seg: 5 });
     m.color('#1c1c22'); for (const sx of [-1, 1]) m.ball(sx * 0.12, 2.28, -0.42, 0.04, { seg: 5, rings: 3 }); for (const y of [1.3, 1.52, 1.74]) m.ball(0, y, -0.25, 0.05, { seg: 5, rings: 3 });
     m.cyl(0, 2.4, -0.7, 0.36, 0.36, 0.05, 12); m.cyl(0, 2.44, -0.7, 0.24, 0.24, 0.38, 12); m.color('#e8364a'); m.cyl(0, 2.46, -0.7, 0.245, 0.245, 0.08, 12);
@@ -33687,6 +34122,12 @@ function mottyFirCrown(m, s, far) {
         m.color('#b3cde0'); m.poly([a[1], b[1], b[2], a[2]], null, inside);
         m.color('#f6fbff'); m.poly([a[2], b[2], b[3], a[3]], null, inside);
       }
+      if (!far && !m.lo && i%2===0 && j<4) {
+        const branch = t => [a[0][0]*(1.14-t)+b[0][0]*t, a[0][1]-.13*s, a[0][2]*(1.14-t)+b[0][2]*t];
+        m.color('#174337'); m.poly([a[0],branch(.16),b[1]],null,inside);
+        m.color('#407967'); m.poly([a[1],branch(.16),b[1]],null,inside);
+        m.color('#c3def1'); m.poly([a[2],branch(.31),b[2]],null,inside);
+      }
       const k = far || m.lo ? 1 : 3;
       m.color(j === tiers - 1 ? '#fbfdff' : (i + j * 3) % 5 < 2 ? needles[j] : '#dcebf6');
       m.poly([a[k], b[k], tip], null, inside);
@@ -33758,7 +34199,7 @@ function mottyW0Birch(m, s) {
 function mottyW0Bush(m, x, z, r, o) {
   o = o || {};
   if (!m.summer) MOTTY_W0.shadeM(m, x, z, r * 1.15, r * 1.05, 0.55);
-  m.color('#2a6a3e'); m.ellipsoid(x, r * 0.62, z, r, r * 0.7, r * 0.9, { seg: 10, rings: 7 });
+  m.color('#2a6a3e'); mottyCanopy(m,x,r*.62,z,r,r*.7,r*.9,!m.summer);
   if (m.summer) {
     for (let i = 0; i < 9; i++) {
       const angle = i * 2.4, radius = r * Math.sqrt((i + 1) / 10);
@@ -33810,9 +34251,7 @@ function mottyW0Window(m, x, y, z, w, h, o) {
 // a chunky gift box (local origin on the floor)
 function mottyW0Gift(m, x, z, w, h, col, rib, yaw) {
   m.push(); m.tf(x, 0, z, yaw || 0);
-  m.color(col).shine(2); m.roundBox(0, h / 2, 0, w, h, w * 0.9, 0.04);
-  m.color(rib).shine(2); m.roundBox(0, h / 2, 0, w + 0.02, h + 0.02, 0.09, 0.02); m.roundBox(0, h / 2, 0, 0.09, h + 0.02, w * 0.9 + 0.02, 0.02);
-  m.ball(-0.08, h + 0.05, 0, 0.08, { seg: 6, rings: 4, squash: 0.6 }); m.ball(0.08, h + 0.05, 0, 0.08, { seg: 6, rings: 4, squash: 0.6 });
+  mottyGift(m,w,h,w*.9,col,rib);
   m.shine(0); m.pop();
 }
 // flat text laid on the floor (doormats, painted signs), facing up; reads from the camera (south)
@@ -34550,6 +34989,7 @@ MOTTY_W0.buildYard = function (api, g) {
   api.mesh(-9.5, -21, m => {
     m.color(MOTTY_W0_SNOW).shine(1); m.ball(0, 0.55, 0, 0.6, { seg: 14, rings: 10 }); m.ball(0, 1.32, 0, 0.44, { seg: 14, rings: 10 }); m.ball(0, 1.92, 0, 0.32, { seg: 14, rings: 10 });
     m.color('#1a1a22'); for (const sx of [-0.1, 0.1]) m.ball(sx, 2.0, 0.27, 0.04, { seg: 6, rings: 4 }); for (let i = 0; i < 3; i++) m.ball(0, 1.2 + i * 0.16, 0.42, 0.04, { seg: 6, rings: 4 });
+    mottySnowSmile(m,1.92,0,.32);
     m.color('#ff7a1a'); m.limb(0, 1.93, 0.28, 0, 1.9, 0.56, 0.045, 0.01, { seg: 6 });
     m.color('#2a7a3a'); m.push(); m.tf(0, 1.65, 0); m.torus(0, 0, 0, 0.32, 0.07, { seg: 14, tseg: 5 }); m.pop(); m.limb(0.15, 1.62, 0.26, 0.24, 1.25, 0.34, 0.06, 0.06, { seg: 5 });
     m.color('#e0303c'); m.lathe([[0.26, 2.12], [0.22, 2.3], [0.08, 2.55], [0, 2.6]], { seg: 10 }); m.color('#ffffff'); m.ball(0.06, 2.62, 0, 0.07, { seg: 6, rings: 4 }); m.push(); m.tf(0, 2.14, 0); m.torus(0, 0, 0, 0.26, 0.05, { seg: 12, tseg: 4 }); m.pop();
@@ -37787,7 +38227,7 @@ MOTTY_W1.intro = function (g) {
     { do: gg => { p.animOverride = null; } },
     K.quiet,
     { do: gg => { const m = M(); if (m && m !== gg.player) m.data.path = null; } },
-    T('motty', [-8.6, 4], { side: 0.7 }),
+    T('motty', [-8.6, 4], { side: 0.51, dist: 2.37, dy: .24, ty: .038 }),
     say('motty', ['Pointy boot prints. And a trail of shiny ribbon. All the way from Christmas.', 'He went toward the barn. Told you.']),
     // 3. the barn at first light: something with a sack sneaks round the far end
     { do: gg => { const b = gr(); b.hidden = false; W.go(gg, b, [[-76.8, 1.5]], { speed: 1.4, anim: 'walk' }); for (const id of ['motty']) { const a = A(id); if (a && me !== 'motty') { W.place(gg, a, MO[0], MO[1], -1.6, 'idle'); } } p.teleport(me === 'motty' ? MO[0] : PL[0], 0, me === 'motty' ? MO[1] : PL[1], -1.6); } },
@@ -39883,7 +40323,7 @@ MOTTY_W2.paddock = function (api, R, gaps, o) {
 MOTTY_W2.trees = function (api) {
   const leafy = (m, blossom) => {
     const lo = m.lo;
-    m.color('#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.2, 0, 0.28, 0.18, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.6, 0, 0.9, 2.7, 0.2, 0.13, 0.08, { seg: 6 }); m.limb(0.05, 1.8, 0, -0.8, 2.9, -0.1, 0.12, 0.07, { seg: 6 });
+    mottyTreeTrunk(m,1);
     const c0 = blossom ? '#ffffff' : '#e6f2dc', c1 = blossom ? '#ecd6e0' : '#c8dcbc';   // two clear tones per crown (the graphics pass)
     for (const [x, y, z, r, c] of [[0, 3.6, 0, 1.75, c0], [1.15, 3.0, 0.3, 1.25, c1], [-1.1, 3.15, -0.2, 1.3, c0], [0.2, 2.9, 1.0, 1.15, c1], [-0.1, 4.4, -0.3, 1.1, c1]]) { m.color(c).shine(1); mottyCanopy(m, x, y, z, r); }
     if (blossom && !lo) { m.color('#fff2f8'); for (let i = 0; i < 14; i++) { const a = i * 2.4, y = 2.6 + (i % 4) * 0.5; m.ball(Math.cos(a) * 1.7, y, Math.sin(a) * 1.5, 0.22, { seg: 5, rings: 3 }); } }
@@ -43154,6 +43594,7 @@ MOTTY_W3.wallGeo = function (m, x0, z0, x1, z1, o, ox, oz) {
   const box = (u0, u1, y0, y1, dc, th, cl) => { const um = (u0 + u1) / 2, L = u1 - u0; m.color(cl).shine(cl === MOTTY_W3.COL.trim ? 1 : 0); if (alongX) m.roundBox(um - ox, (y0 + y1) / 2, c + (dc || 0) - oz, L, y1 - y0, th || t, 0.03); else m.roundBox(c + (dc || 0) - ox, (y0 + y1) / 2, um - oz, th || t, y1 - y0, L, 0.03); };
   for (const [u0, u1] of runs) {
     box(u0, u1, 0, h, 0, t, col);
+    if (t <= .2 && h > 1.4) box(u0, u1, 0, .16, 0, t+.055, MOTTY_W3.COL.trim);
     if (o.inCol) box(u0 + 0.02, u1 - 0.02, 0.02, h - 0.02, (o.inSide || 1) * (t / 2 + 0.015), 0.03, o.inCol);   // the room-side paint
     if (o.trimCol !== false) box(u0, u1, h - 0.1, h + 0.04, 0, t + 0.06, o.trimCol || MOTTY_W3.COL.trim);   // a crown of trim
   }
@@ -43204,6 +43645,15 @@ MOTTY_W3.paintGround = function (api) {
     rect(Hs.x0, Hs.z0, Hs.x1, Hs.z0 + 0.2, '#8a7a6a'); rect(Hs.x0, Hs.z1 - 0.2, Hs.x1, Hs.z1, '#8a7a6a');
     // rugs: the living-room rug (the ramp course), the boys' rug, the hall runner, the bath mat
     rect(-0.6, -5.4, 2.8, 3.6, '#7a4ad8', 0.55); rect(-0.3, -5.1, 2.5, 3.3, '#9a6ae8', 0.45);
+    // A woven edge and medallions, painted once into the floor atlas.
+    for (const x of [-.49, 2.59]) rect(x,-5.28,x+.102,3.48,'#ffd89f',.74);
+    for (const z of [-5.28,3.38]) rect(-.4,z,2.6,z+.1,'#ffd89f',.74);
+    for (const z of [-3.55,-.9,1.75]) for (const [r,col] of [[1.12,'#d5a6d9'],[.93,'#8859bb'],[.55,'#ad83cf'],[.24,'#ffcf91']]) {
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(...P(1.1,z-r)); ctx.lineTo(...P(1.1+r,z));
+      ctx.lineTo(...P(1.1,z+r)); ctx.lineTo(...P(1.1-r,z)); ctx.fill();
+    }
     blob(1.0, -12.8, 1.2, 0.6, '#ff9ac8', 0.8);
     // the porches, the front path, the driveway, the sidewalks, the street
     rect(W.porch.x0, W.porch.z0, W.porch.x1, W.porch.z1, '#c8a070'); rect(W.backPorch.x0, W.backPorch.z0, W.backPorch.x1, W.backPorch.z1, '#b8905e');
@@ -43231,7 +43681,7 @@ MOTTY_W3.paintGround = function (api) {
 MOTTY_W3.trees = function (api) {
   const leafy = (m, kind) => {
     const lo = m.lo;
-    m.color('#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.2, 0, 0.28, 0.18, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.6, 0, 0.9, 2.7, 0.2, 0.13, 0.08, { seg: 6 }); m.limb(0.05, 1.8, 0, -0.8, 2.9, -0.1, 0.12, 0.07, { seg: 6 });
+    mottyTreeTrunk(m,1);
     const c0 = kind === 'bloom' ? '#ffffff' : '#e6f2dc', c1 = kind === 'bloom' ? '#f4ecf0' : '#d4e6c8';
     for (const [x, y, z, r, c] of [[0, 3.6, 0, 1.75, c0], [1.15, 3.0, 0.3, 1.25, c1], [-1.1, 3.15, -0.2, 1.3, c0], [0.2, 2.9, 1.0, 1.15, c1], [-0.1, 4.4, -0.3, 1.1, c1]]) { m.color(c).shine(1); mottyCanopy(m, x, y, z, r); }
     m.shine(0);
@@ -43247,7 +43697,7 @@ MOTTY_W3.trees = function (api) {
   };
   api.instanceProto('w3_oak', m => leafy(m, 'oak'), { near: 55, mid: 170, r: 3.4, far: m => { m.color('#7a5232'); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#e6f2dc'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; } });
   api.instanceProto('w3_bloom', m => leafy(m, 'bloom'), { near: 55, mid: 170, r: 3.4, far: m => { m.color('#7a5232'); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; } });
-  api.instanceProto('w3_bush', m => { const lo = m.lo; m.color('#ffffff').shine(1); m.ball(0, 0.6, 0, 0.85, { seg: lo ? 6 : 9, rings: lo ? 4 : 6 }); m.ball(0.55, 0.45, 0.2, 0.55, { seg: lo ? 6 : 8, rings: 4 }); m.ball(-0.5, 0.45, -0.1, 0.6, { seg: lo ? 6 : 8, rings: 4 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
+  api.instanceProto('w3_bush', m => { m.color('#ffffff').shine(1); mottyCanopy(m,0,.65,0,.91,.796,.825,true); mottyCanopy(m,.55,.47,.2,.55,.57,.53,true); mottyCanopy(m,-.52,.46,-.13,.6,.53,.56,true); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
   const GREENS = [[0.42, 0.72, 0.36], [0.36, 0.64, 0.3], [0.5, 0.78, 0.4], [0.32, 0.58, 0.32]], PINK = [1.0, 0.66, 0.84], R = MOTTY_W3.rng(303);
   const tree = (x, z, s, kind) => {
     api.patch(x, z, 2.2 * s, '#142e31', 0.39);
@@ -43544,7 +43994,7 @@ MOTTY_W3.buildStreet = function (api) {
   // the driveway's edge and a basketball hoop; the garden gate posts
   api.mesh(W.drive.x1 + 0.9, -4, m => { m.color('#5a5a62').shine(2); m.limb(0, 0, 0, 0, 3.0, 0, 0.07, 0.06, { seg: 6 }); m.color('#ffffff'); m.roundBox(-0.35, 3.1, 0, 0.06, 0.8, 1.1, 0.02); m.color('#ff8a1a'); m.push(); m.tf(-0.65, 2.85, 0); m.torus(0, 0, 0, 0.24, 0.025, { seg: 12, tseg: 4 }); m.pop(); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.1, y0: 0, y1: 3 }] }; });
   // the hedge all round the neighbourhood (beyond it, far to the east, is the school run's stage)
-  const Hd = W.hedge, hedge = (x0, z0, x1, z1) => { const L = Math.hypot(x1 - x0, z1 - z0), yaw = Math.atan2(x1 - x0, z1 - z0); api.mesh((x0 + x1) / 2, (z0 + z1) / 2, m => { m.lo = true; for (let s = -L / 2 + 0.8; s < L / 2; s += 1.6) { m.color(MOTTY_W3.gfx() ? (Math.floor(s * 3) % 2 ? '#50834e' : '#4a7c48') : (Math.floor(s * 3) % 2 ? '#3a8a3a' : '#327a34')); m.ball(0, 1.0, s, 1.25, { seg: 6, rings: 4 }); } m.lo = false; return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.0, hz: L / 2, y0: 0, y1: 2.4 }] }; }, { yaw }); };
+  const Hd = W.hedge, hedge = (x0, z0, x1, z1) => { const L = Math.hypot(x1 - x0, z1 - z0), yaw = Math.atan2(x1 - x0, z1 - z0); api.mesh((x0 + x1) / 2, (z0 + z1) / 2, m => { m.lo = true; for (let s = -L / 2 + 0.8; s < L / 2; s += 1.6) { m.color(MOTTY_W3.gfx() ? (Math.floor(s * 3) % 2 ? '#50834e' : '#4a7c48') : (Math.floor(s * 3) % 2 ? '#3a8a3a' : '#327a34')); mottyCanopy(m,0,.99,s,1.17,1.27+.175*Math.sin(s*4),1.31,true); } m.lo = false; return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.0, hz: L / 2, y0: 0, y1: 2.4 }] }; }, { yaw }); };
   hedge(Hd.x0, Hd.z0, Hd.x1, Hd.z0); hedge(Hd.x0, Hd.z1, Hd.x1, Hd.z1); hedge(Hd.x0, Hd.z0, Hd.x0, Hd.z1); hedge(Hd.x1, Hd.z0, Hd.x1, Hd.z1);
 };
 
@@ -44094,10 +44544,30 @@ MOTTY_W3.truckFound = (g, i) => !!g.flag('truck:' + i);
 MOTTY_W3.truckCount = g => MOTTY_W3.TRUCKS.filter((T, i) => MOTTY_W3.truckFound(g, i)).length;
 MOTTY_W3.truckSpot = function (g, i) { const T = MOTTY_W3.TRUCKS[i]; if (!T.tucker) return T; return T.spots[Math.min(T.spots.length - 1, g.flag('tuckerHid') || 0)]; };
 MOTTY_W3.truckMesh = function (m, col) {
-  m.color(col).shine(2); m.roundBox(0, 0.13, 0.04, 0.3, 0.14, 0.42, 0.05); m.roundBox(0, 0.24, -0.1, 0.26, 0.12, 0.18, 0.04);
-  m.color('#cfe8ff', 0.15).shine(3); m.roundBox(0, 0.25, 0.0, 0.22, 0.08, 0.02, 0.01); m.emissive(0);
-  m.color('#2a2a30').shine(1); for (const [x, z] of [[-0.16, 0.16], [0.16, 0.16], [-0.16, -0.12], [0.16, -0.12]]) { m.push(); m.tf(x, 0.065, z, 0, 0, Math.PI / 2); m.roundCyl(0, -0.03, 0, 0.065, 0.06, 0.02); m.pop(); }
-  m.color('#ffd23a', 0.4); m.ball(-0.09, 0.15, 0.25, 0.025, { seg: 6, rings: 4 }); m.ball(0.09, 0.15, 0.25, 0.025, { seg: 6, rings: 4 }); m.emissive(0); m.shine(0);
+  // Die-cast pickup. Keep the original wheelbase and catch radius.
+  mottyCoachwork(m, [[.061,.13,-.166,.23,.038],[.101,.151,-.17,.25,.042],
+    [.168,.149,-.17,.244,.046],[.188,.132,-.159,.214,.036]],col);
+  mottyCoachwork(m, [[.183,.128,-.049,.141,.03],[.265,.113,-.044,.092,.027,'#8fc7e5'],
+    [.277,.11,-.043,.088,.027,'#253452']], '#243450',3);
+  m.color(col).shine(2); m.bbox(0,.283,.023,.242,.032,.164,.014);
+  m.box(0,.206,-.157,.274,.05,.022);
+  m.color('#33405a'); m.box(0,.188,-.098,.227,.005,.092);
+  m.box(0,.133,.247,.125,.05,.011);
+  m.color('#d4e3f0').shine(3); m.box(0,.092,.248,.255,.025,.025);
+  for (const side of [-1,1]) {
+    m.color(col); m.box(side*.123,.204,-.099,.028,.05,.116);
+    m.box(side*.119,.231,-.029,.019,.088,.024);
+    m.color('#ffefb4',.38); m.box(side*.091,.144,.244,.042,.034,.016);
+    m.color('#e72440',.22); m.box(side*.1,.14,-.171,.032,.044,.012);
+    m.emissive(0);
+    for (const z of [.16,-.12]) {
+      m.push(); m.tf(side*.16,.065,z,0,0,-side*Math.PI/2);
+      m.color('#232637').shine(0); m.cyl(0,-.03,0,.065,.065,.06,10);
+      m.color('#d7e3f1').shine(3); m.cyl(0,.029,0,.04,.033,.009,8);
+      m.pop();
+    }
+  }
+  m.shine(0);
   return { cols: [] };
 };
 MOTTY_W3.buildTrucks = function (api, g) {
@@ -45671,17 +46141,59 @@ const MOTTY_WALKIES = {
 const MottyWalkiesKit = { add(api, def) { return MottyKit.add(api, 'walkies', def); }, tune: MOTTY_WALKIES };
 
 function mottyWalkiesSquirrel(m) {
-  m.color('#8a8a92').shine(1); m.ellipsoid(0, 0.12, 0, 0.08, 0.1, 0.12, { seg: 9, rings: 6 }); m.ball(0, 0.24, 0.1, 0.07, { seg: 9, rings: 6 });
-  m.color('#a8a8b0'); m.ellipsoid(0, 0.24, -0.16, 0.08, 0.17, 0.07, { seg: 8, rings: 6 }); m.ellipsoid(0, 0.4, -0.12, 0.07, 0.08, 0.07, { seg: 8, rings: 5 });
-  m.color('#f0e8e0'); m.ellipsoid(0, 0.12, 0.08, 0.05, 0.07, 0.05, { seg: 6, rings: 4 });
-  m.color('#1a1a22').shine(3); for (const s of [-1, 1]) m.ball(s * 0.035, 0.27, 0.16, 0.014, { seg: 5, rings: 3 });
-  m.color('#8a8a92').shine(1); for (const s of [-1, 1]) m.ellipsoid(s * 0.04, 0.31, 0.08, 0.02, 0.03, 0.015, { seg: 5, rings: 3 });
+  const fur = '#947263', cream = '#fff0d4', paw = '#644139';
+  const oval = (x,y,z,w,h,d) => m.ellipsoid(x,y,z,w,h,d,{seg:8,rings:5});
+  m.color(fur).shine(1); oval(0,.129,.01,.085,.116,.113);
+  m.color(cream); oval(0,.132,.082,.059,.083,.052);
+  // A continuous plume curls back over the shoulders.
+  const plume = [[.071,-.063,.039],[.094,-.148,.063],[.199,-.192,.085],
+    [.315,-.182,.098],[.391,-.123,.086],[.438,-.035,.057],[.436,.051,.005]];
+  m.color('#c7936b');
+  m.grid(8,plume.length,true,(i,j,o)=>{
+    const a=i*TAU/8, [y,z,r]=plume[j], before=plume[Math.max(0,j-1)], after=plume[Math.min(plume.length-1,j+1)];
+    const t=Math.atan2(after[1]-before[1],after[0]-before[0]);
+    const nx=Math.sin(a), ny=-Math.sin(t)*Math.cos(a), nz=Math.cos(t)*Math.cos(a);
+    o.p[0]=r*nx; o.p[1]=y+r*ny; o.p[2]=z+r*nz;
+    o.n[0]=nx; o.n[1]=ny; o.n[2]=nz;
+    o.col=burnsRGB(j>4 ? '#ffdeb0' : i===4 ? '#795556' : '#b47955');
+  });
+  m.color(fur); oval(0,.257,.092,.084,.081,.089);
+  m.color('#c17c39'); oval(0,.148,.163,.04,.05,.039);
+  m.color('#663728'); oval(0,.174,.162,.047,.022,.046);
+  for(const s of [-1,1]){
+    m.color(fur); oval(s*.061,.067,-.012,.051,.063,.069);
+    m.limb(s*.049,.302,.082,s*.064,.379,.058,.029,.004,{seg:6,ends:false});
+    m.color('#f29c8c'); oval(s*.054,.331,.09,.013,.021,.011);
+    m.color(cream); oval(s*.022,.233,.157,.039,.032,.028);
+    m.color(paw); oval(s*.066,.022,.052,.03,.022,.072);
+    m.limb(s*.059,.174,.066,s*.038,.134,.158,.025,.016,{seg:6,ends:false});
+    mottyPetEye(m,s*.043,.273,.161,.021,.025,s*.56);
+  }
+  m.color('#331d24'); oval(0,.249,.188,.016,.011,.009);
   m.shine(0); return { cols: [] };
 }
 function mottyWalkiesPuddle(m) { m.color('#7ab8e0', 0.15).shine(3); m.ellipsoid(0, 0.012, 0, 0.75, 0.012, 0.5, { seg: 18, rings: 2 }); m.color('#b8e0ff', 0.3); m.ellipsoid(0.15, 0.018, -0.1, 0.3, 0.008, 0.15, { seg: 12, rings: 2 }); m.emissive(0); m.shine(0); return { cols: [] }; }
 function mottyWalkiesRoses(m) {
-  m.color('#3a8a3a').shine(0); for (const [x, z, r] of [[-0.35, 0, 0.42], [0.3, 0.05, 0.45], [0, -0.1, 0.5]]) m.ball(x, r * 0.9, z, r, { seg: 9, rings: 6 });
-  const R = mulberry32(7); for (let i = 0; i < 14; i++) { const a = R() * TAU, h = 0.4 + R() * 0.5; m.color(i % 3 ? '#e8364a' : '#ff7ab4').shine(1); m.ball(Math.cos(a) * 0.45, h, Math.sin(a) * 0.3, 0.075, { seg: 6, rings: 4 }); }
+  m.color('#3a8a3a').shine(0);
+  for (const [x,z,r] of [[-.35,0,.42],[.3,.05,.45],[0,-.1,.5]]) mottyCanopy(m,x,r*.9,z,r,r,r);
+  // Blossom clusters face outwards. A stem joins each bloom to the shrub
+  // even at the coarsest level of detail.
+  for (let i=0; i<15; i++) {
+    const high=i>=10, a=TAU*(i+.24)/(high ? 5 : 10);
+    const dx=Math.sin(a), dz=Math.cos(a);
+    const x=dx*(high ? .48 : .732), z=dz*(high ? .278 : .5);
+    const y=high ? .824 : .444+.105*Math.sin(i*2.2);
+    m.color('#3c8335').shine(0);
+    m.limb(x*.76,y-.14,z*.68,x,y,z,.017,.014,{seg:4,ends:false});
+    m.push(); m.tf(x,y,z,a,high ? -.89 : -.39);
+    m.color(i%3 ? '#de2348' : '#ff72a1').shine(1);
+    for (let j=0; j<5; j++) {
+      const b=j*TAU/5;
+      m.ellipsoid(.045*Math.cos(b),.045*Math.sin(b),0,.051,.05,.043,{seg:5,rings:3});
+    }
+    m.color('#ffc34d'); m.ball(0,0,.035,.034,{seg:5,rings:3});
+    m.pop();
+  }
   m.shine(0); return { cols: [] };
 }
 function mottyWalkiesHydrant(m) {
@@ -46919,7 +47431,7 @@ MOTTY_W4.paintGround = function (api) {
 MOTTY_W4.trees = function (api) {
   const leafy = (m, kind) => {
     const lo = m.lo;
-    m.color(kind === 'birch' ? '#f2efe6' : '#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.4, 0, 0.26, 0.17, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.7, 0, 0.9, 2.8, 0.2, 0.12, 0.07, { seg: 6 });
+    mottyTreeTrunk(m,1,kind === 'birch' ? '#f2efe6' : '#7a5232');
     if (kind === 'birch') { m.color('#2a2a2a'); for (let i = 0; i < 4; i++) m.roundBox(0.02, 0.5 + i * 0.45, 0.2, 0.12, 0.04, 0.04, 0.01); }
     for (const [x, y, z, r] of [[0, 3.6, 0, 1.7], [1.1, 3.0, 0.3, 1.2], [-1.1, 3.1, -0.2, 1.25], [0.2, 2.9, 1.0, 1.1], [-0.1, 4.4, -0.3, 1.05]]) { m.color('#ffffff').shine(1); mottyCanopy(m, x, y, z, r); }
     m.shine(0);
@@ -46928,7 +47440,7 @@ MOTTY_W4.trees = function (api) {
   api.instanceProto('w4_oak', m => leafy(m, 'oak'), { near: 55, mid: 170, r: 3.4, far: m => { m.color('#7a5232'); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; } });
   api.instanceProto('w4_birch', m => leafy(m, 'birch'), { near: 55, mid: 170, r: 3.4, far: m => { m.color('#f2efe6'); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; } });
   api.instanceProto('w4_pine', m => { m.color('#6a4a2a'); m.limb(0, 0, 0, 0, 1.2, 0, 0.22, 0.18, { seg: 6 }); mottyEvergreen(m, 1.05, '#ffffff'); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2 }] }; }, { near: 55, mid: 170, r: 2.4 });
-  api.instanceProto('w4_bush', m => { const lo = m.lo; m.color('#ffffff').shine(1); m.ball(0, 0.6, 0, 0.85, { seg: lo ? 6 : 9, rings: lo ? 4 : 6 }); m.ball(0.55, 0.45, 0.2, 0.55, { seg: lo ? 6 : 8, rings: 4 }); m.ball(-0.5, 0.45, -0.1, 0.6, { seg: lo ? 6 : 8, rings: 4 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
+  api.instanceProto('w4_bush', m => { m.color('#ffffff').shine(1); mottyCanopy(m,0,.65,0,.91,.796,.825,true); mottyCanopy(m,.55,.47,.2,.55,.57,.53,true); mottyCanopy(m,-.52,.46,-.13,.6,.53,.56,true); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
   const GREENS = [[0.42, 0.72, 0.36], [0.36, 0.64, 0.3], [0.5, 0.78, 0.4], [0.32, 0.58, 0.32]], LIME = [[0.59, 0.78, 0.27], [0.72, 0.85, 0.36]], R = MOTTY_W4.rng(404);
   const tree = (x, z, s, kind) => {
     api.patch(x, z, 2.2 * s, '#142e31', 0.39);
@@ -47120,7 +47632,14 @@ MOTTY_W4.buildLake = function (api) {
   // a mooring post and the sign while the boat is away; a small swan family on the water
   api.sign('TT-O\'S BOAT\nSARATOGA LAKE', Dk.x + 2.2, L.z + 1.1, { y: 0.9, h: 0.46, maxW: 2.0, style: { bg: '#ffffff', fg: '#ff6ab0', size: 28, border: '#ff6ab0' } });
   W.ownGroup(api, () => {
-    W.swans = [0, 1, 2].map(i => { const mv = api.mover(m => { const s = i ? 0.55 : 1; m.color('#ffffff').shine(1); m.ellipsoid(0, 0.18 * s, 0, 0.3 * s, 0.18 * s, 0.45 * s, { seg: 10, rings: 6 }); m.limb(0, 0.25 * s, 0.3 * s, 0, 0.75 * s, 0.38 * s, 0.07 * s, 0.05 * s, { seg: 6 }); m.ball(0, 0.78 * s, 0.44 * s, 0.09 * s, { seg: 8, rings: 5 }); m.color('#ff8a1a'); m.ellipsoid(0, 0.76 * s, 0.56 * s, 0.03 * s, 0.025 * s, 0.07 * s, { seg: 6, rings: 3 }); m.shine(0); return { cols: [] }; }, { noAO: true }); mv.noCollide = true; mv.y = 0.02; return mv; });
+    W.swans = [0, 1, 2].map(i => {
+      const mv = api.mover(m => {
+        mottyBird(m,'swan',0,0,i ? .55 : 1,i ? '#d9d4d1' : '#ffffff');
+        return { cols: [] };
+      }, { noAO: true });
+      mv.noCollide = true; mv.y = .02;
+      return mv;
+    });
   });
 };
 
@@ -47173,7 +47692,7 @@ MOTTY_W4.buildStreet = function (api) {
   api.sign('MAIN STREET', -16, z0 - 2.6, { y: 2.2, h: 0.3, maxW: 1.6, style: { bg: '#2e6a4a', fg: '#ffffff', size: 30 } });
   api.sign('LAKE GEORGE\n(YES, A DIFFERENT LAKE)', 108.6, z0 - 3.0, { y: 1.1, h: 0.6, maxW: 2.6, style: { bg: '#3a7ad8', fg: '#ffffff', size: 28 } });
   // the hedge round the town, far hills
-  const Hd = W.hedge, hedge = (x0, zz0, x1, zz1) => { const L = Math.hypot(x1 - x0, zz1 - zz0), yaw = Math.atan2(x1 - x0, zz1 - zz0); api.mesh((x0 + x1) / 2, (zz0 + zz1) / 2, m => { m.lo = true; for (let s = -L / 2 + 0.8; s < L / 2; s += 1.6) { m.color(Math.floor(s * 3) % 2 ? '#3a8a3a' : '#327a34'); m.ball(0, 1.0, s, 1.25, { seg: 6, rings: 4 }); } m.lo = false; return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.0, hz: L / 2, y0: 0, y1: 2.4 }] }; }, { yaw }); };
+  const Hd = W.hedge, hedge = (x0, zz0, x1, zz1) => { const L = Math.hypot(x1 - x0, zz1 - zz0), yaw = Math.atan2(x1 - x0, zz1 - zz0); api.mesh((x0 + x1) / 2, (zz0 + zz1) / 2, m => { m.lo = true; for (let s = -L / 2 + 0.8; s < L / 2; s += 1.6) { m.color(Math.floor(s * 3) % 2 ? '#3a8a3a' : '#327a34'); mottyCanopy(m,0,.99,s,1.17,1.27+.175*Math.sin(s*4),1.31,true); } m.lo = false; return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.0, hz: L / 2, y0: 0, y1: 2.4 }] }; }, { yaw }); };
   hedge(Hd.x0, Hd.z1, Hd.x1, Hd.z1); hedge(Hd.x0, W.lake.z + 1.2, Hd.x0, Hd.z1); hedge(Hd.x1, -34, Hd.x1, Hd.z1); hedge(W.lake.x1 + 0.6, Hd.z0, 60, Hd.z0);
   hedge(W.lake.x1 + 0.6, Hd.z0, W.lake.x1 + 0.6, W.lake.z + 1.2);
   const R = W.rng(77);
@@ -47485,7 +48004,14 @@ MOTTY_W4.propStep = function (g, dt) {
   if (W.wig && W.wig.visible && gr) { const h = (gr.model && gr.model.height) || 1.8; W.wig.x = gr.x - Math.sin(gr.yaw) * 0.04; W.wig.z = gr.z - Math.cos(gr.yaw) * 0.04; W.wig.y = gr.y + h - 0.12; W.wig.yaw = gr.yaw; }
   const S = W.swanShuffle; if (S) { S.t += dt; W.posterSwans.forEach((mv, i) => { const P = W.poster; mv.x = P.x - 0.6 + i * 0.4 + Math.sin(S.t * 3 + i * 1.7) * 0.18; mv.y = 1.18 + (i % 2) * 0.08 + Math.abs(Math.sin(S.t * 4 + i)) * 0.12; mv.yaw = Math.sin(S.t * 2 + i) > 0 ? 0 : Math.PI; }); }
   // the swans on the lake glide about
-  if (W.swans) W.swans.forEach((mv, i) => { const t = g.time * 0.12 + i * 0.35; mv.x = -48 + Math.cos(t) * 10 + (i ? Math.cos(t * 3) * 0.9 : 0); mv.z = -50 + Math.sin(t) * 6 + (i ? 1.4 * i : 0); mv.yaw = t + Math.PI; });
+  if (W.swans) W.swans.forEach((mv, i) => {
+    const t = g.time * .12 + i * .35;
+    mv.x = -48 + Math.cos(t) * 10 + (i ? Math.cos(t * 3) * .9 : 0);
+    mv.z = -50 + Math.sin(t) * 6 + 1.4 * i;
+    // Follow the tangent of each bird's swimming path, including the cygnets' weave.
+    mv.yaw = Math.atan2(-10*Math.sin(t) - (i ? 2.7*Math.sin(t*3) : 0), 6*Math.cos(t));
+    mv.y = .02 + .013*Math.sin(g.time*2.3 + i*1.5);
+  });
 };
 
 /* ---------------- where everyone is, by chapter of the story ---------------- */
@@ -50215,7 +50741,7 @@ MOTTY_W5.trees = function (api) {
   const W = MOTTY_W5;
   const leafy = (m, kind) => {
     const lo = m.lo;
-    m.color('#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.4, 0, 0.26, 0.17, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.7, 0, 0.9, 2.8, 0.2, 0.12, 0.07, { seg: 6 });
+    mottyTreeTrunk(m,1);
     const puffs = kind === 'dogwood' ? [[0, 3.0, 0, 1.4], [0.9, 2.6, 0.3, 1.0], [-0.9, 2.7, -0.2, 1.05], [0.1, 3.7, -0.2, 0.9]] : [[0, 3.6, 0, 1.7], [1.1, 3.0, 0.3, 1.2], [-1.1, 3.1, -0.2, 1.25], [0.2, 2.9, 1.0, 1.1], [-0.1, 4.4, -0.3, 1.05]];
     for (const [x, y, z, r] of puffs) { m.color('#ffffff').shine(1); mottyCanopy(m, x, y, z, r); }
     if (kind === 'dogwood' && !lo) { m.color('#fffaf0', 0.15); const R = W.rng(7); for (let i = 0; i < 26; i++) { const a = R() * TAU, b = R() * 1.2, r = 1.2 + R() * 0.3; m.ball(Math.cos(a) * r * Math.cos(b) * 0.9, 3.0 + Math.sin(b) * 0.9, Math.sin(a) * r * Math.cos(b) * 0.9, 0.12, { seg: 5, rings: 3 }); } m.emissive(0); }
@@ -50226,7 +50752,7 @@ MOTTY_W5.trees = function (api) {
   api.instanceProto('w5_oak', m => leafy(m, 'oak'), { near: 40, mid: 170, r: 3.4, far: far('#7a5232') });
   api.instanceProto('w5_dogwood', m => leafy(m, 'dogwood'), { near: 40, mid: 170, r: 3.0, far: far('#7a5232') });
   api.instanceProto('w5_pine', m => { m.color('#6a4a2a'); m.limb(0, 0, 0, 0, 1.2, 0, 0.22, 0.18, { seg: 6 }); mottyEvergreen(m, 1.05, '#ffffff'); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2 }] }; }, { near: 40, mid: 170, r: 2.4 });   // (full detail within 40 m: pays for the orchard)
-  api.instanceProto('w5_bush', m => { const lo = m.lo; m.color('#ffffff').shine(1); m.ball(0, 0.6, 0, 0.85, { seg: lo ? 6 : 9, rings: lo ? 4 : 6 }); m.ball(0.55, 0.45, 0.2, 0.55, { seg: lo ? 6 : 8, rings: 4 }); m.ball(-0.5, 0.45, -0.1, 0.6, { seg: lo ? 6 : 8, rings: 4 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
+  api.instanceProto('w5_bush', m => { m.color('#ffffff').shine(1); mottyCanopy(m,0,.65,0,.91,.796,.825,true); mottyCanopy(m,.55,.47,.2,.55,.57,.53,true); mottyCanopy(m,-.52,.46,-.13,.6,.53,.56,true); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
   // wildflower clumps (no collision): a few stems with coloured heads
   const flowers = (col, col2) => m => { const lo = m.lo, R = W.rng(col.length * 17); m.color('#4a9a3a'); for (let i = 0; i < (lo ? 3 : 6); i++) { const a = i / 6 * TAU, r = 0.18 + R() * 0.12; m.limb(Math.cos(a) * r * 0.3, 0, Math.sin(a) * r * 0.3, Math.cos(a) * r, 0.42 + R() * 0.2, Math.sin(a) * r, 0.018, 0.012, { seg: 3 }); } for (let i = 0; i < (lo ? 3 : 6); i++) { const a = i / 6 * TAU, r = 0.18 + R() * 0.12; m.color(i % 2 ? col : col2).shine(1); m.ball(Math.cos(a) * r, 0.5 + R() * 0.18, Math.sin(a) * r, 0.075, { seg: lo ? 5 : 6, rings: 3 }); } m.shine(0); return {}; };
   api.instanceProto('w5_flowersA', flowers('#ff8ac8', '#ffd23a'), { near: 34, mid: 70, r: 0.6, noCol: true });
@@ -50737,7 +51263,7 @@ MOTTY_W5.buildLay = function (api) {
   api.sign('A LITTLE\nBOOKWORK', L.vanX - 2.6, L.vanZ - 2.0, { y: 1.62, h: 0.3, post: false, maxW: 0.8, style: { bg: '#ff6ab0', fg: '#ffffff', size: 26 } });
   // two passing cars (the opening: neither stops for a hitch-hiking Count)
   W.ownGroup(api, () => {
-    W.cars = ['#e8364a', '#ffd23a'].map(col => { const mv = api.mover(m => { m.color(col).shine(2); m.roundBox(0, 0.55, 0, 1.7, 0.6, 3.8, 0.2); m.roundBox(0, 1.05, -0.2, 1.5, 0.5, 2.0, 0.2); m.color('#cfe8ff', 0.2); m.roundBox(0, 1.06, -0.2, 1.52, 0.36, 1.6, 0.1); m.emissive(0); m.color('#222228'); for (const sx of [-0.8, 0.8]) for (const z of [-1.2, 1.2]) { m.push(); m.tf(sx, 0.32, z, 0, 0, Math.PI / 2); m.roundCyl(0, -0.12, 0, 0.32, 0.24, 0.06); m.pop(); } m.shine(0); return { cols: [] }; }, { noAO: true }); mv.noCollide = true; mv.visible = false; mv.y = 0; mv.yaw = -Math.PI / 2; return mv; });
+    W.cars = ['#e8364a', '#ffd23a'].map(col => { const mv = api.mover(m => { mottyRoadCar(m, col, 1.7, 3.8, 1.37); return { cols: [] }; }, { noAO: true }); mv.noCollide = true; mv.visible = false; mv.y = 0; mv.yaw = -Math.PI / 2; return mv; });
   });
 };
 
@@ -50753,6 +51279,18 @@ function mottyW5Van(m, o) {
     m.color('#c6d2e3').shine(3); m.push(); m.tf(s*.72,.9,2.42,0,Math.PI/2); m.cyl(0,-.04,0,.177,.158,.085,14); m.pop();
     m.color('#fa4141',.43); m.bbox(s*.81,.81,-2.735,.17,.27,.05,.024); m.emissive(0);
   }
+  // The opening looks straight at the tailgate. Match the divided windscreen,
+  // with a chrome latch, cooling louvres and a little sun on the plate.
+  m.color('#304869').shine(3); m.bbox(0,1.666,-2.709,1.64,.563,.049,.024);
+  m.color('#6198bc'); m.bbox(0,1.67,-2.735,1.56,.494,.022,.01);
+  m.color(cream); m.box(0,1.67,-2.752,.046,.508,.025);
+  m.box(0,1.314,-2.735,1.7,.047,.035);
+  m.color('#316e77').shine(1);
+  for (const side of [-1,1]) for (let j=0; j<4; j++) m.box(side*.548, .94+j*.069, -2.737, .265,.028,.022);
+  m.bbox(0,.756,-2.738,.56,.274,.052,.025);
+  m.color('#ffedc5'); m.box(0,.756,-2.77,.486,.201,.018);
+  m.color('#ff895d'); m.push(); m.tf(0,.756,-2.78,0,Math.PI/2); m.cyl(0,-.018,0,.078,.078,.024,10); m.pop();
+  m.color('#dce1e9').shine(3); m.bbox(0,1.09,-2.76,.265,.066,.08,.026);
   // windows (a cheerful row of them), a split windscreen
   m.color('#5485a6', 0.06).shine(2); for (let i = 0; i < 4; i++) for (const sd of [-1, 1]) m.roundBox(sd * 1.06, 1.68, 1.1 - i * 1.15, 0.03, 0.62, 0.9, 0.06);
   m.push(); m.tf(0, 1.66, 2.41, 0, 0.18); for (const sd of [-1, 1]) m.roundBox(sd * 0.48, 0, 0, 0.86, 0.66, 0.04, 0.08); m.pop(); m.emissive(0);
@@ -50855,9 +51393,9 @@ BurnsRig.builders.w5goat = function (spec) {
   const s = spec.size || 1, body = mottyQuadBody(s, spec.legs || 1.12), B = BURNS_BONES;
   const fur = spec.fur || '#f4f0e6', fur2 = spec.fur2 || null, horn = spec.horn || '#b8a888', hoof = '#3a2e28';
   const build = (lo) => {
-    const m = new BurnsMesh(8192), seg = lo ? 9 : 16, rings = lo ? 6 : 10;
+    const m = new BurnsMesh(8192), seg = lo ? 8 : 12, rings = lo ? 5 : 8;
     const E = (cx, cy, cz, rx, ry, rz, o) => m.ellipsoid(cx * s, cy * s, cz * s, rx * s, ry * s, rz * s, Object.assign({ seg, rings }, o || {}));
-    const HS = 1.18, EH = (cx, cy, cz, rx, ry, rz, o) => E(cx * HS, cy * HS, cz * HS, rx * HS, ry * HS, rz * HS, o);
+    const HS = 1.18; m.lo=lo;
     const Lb = (x0, y0, z0, x1, y1, z1, r0, r1) => m.limb(x0 * s, y0 * s, z0 * s, x1 * s, y1 * s, z1 * s, r0 * s, r1 * s, { seg: lo ? 6 : 9 });
     const L1 = body.L1, L2 = body.L2;
     // the barrel body and the chest; a coloured saddle patch
@@ -50867,15 +51405,8 @@ BurnsRig.builders.w5goat = function (spec) {
     m.color(fur); Lb(0, 0.08, 0.12, 0, 0.22, 0.2, 0.08, 0.07);   // a longer neck
     if (spec.bell) { m.color('#c8323a').shine(1); m.push(); m.tf(0, 0.15 * s, 0.17 * s, 0, -0.6); m.torus(0, 0, 0, 0.075 * s, 0.014 * s, { seg: lo ? 8 : 14, tseg: 4 }); m.pop(); m.color('#ffd23a', 0.15).shine(3); m.ball(0, 0.09 * s, 0.23 * s, 0.03 * s, { seg: 7, rings: 5 }); m.emissive(0); }
     m.shine(0);
-    // the head: a long face, a soft nose, eyes on the sides, a beard, horns
-    m.setBone(B.HEAD); m.color(fur).shine(1);
-    EH(0, 0.08, 0.0, 0.1, 0.11, 0.12);
-    EH(0, 0.03, 0.12, 0.065, 0.07, 0.11);
-    m.color(spec.nose || '#e8b8b0'); EH(0, 0.02, 0.22, 0.05, 0.045, 0.035);
-    m.color('#3a2a28').shine(2); for (const sd of [1, -1]) EH(sd * 0.022, 0.03, 0.245, 0.01, 0.012, 0.008);
-    for (const sd of [1, -1]) { m.color('#ffe9a0').shine(3); EH(sd * 0.075, 0.1, 0.07, 0.028, 0.028, 0.02); m.color('#2a1e18'); EH(sd * 0.085, 0.1, 0.08, 0.016, 0.009, 0.014); if (!lo) { m.color('#ffffff', 0.4); EH(sd * 0.088, 0.112, 0.088, 0.006, 0.006, 0.005); m.emissive(0); } }
-    m.color(spec.beard || shade(fur, -0.12)).shine(0); m.push(); m.tf(0, -0.04 * s * HS, 0.17 * s * HS, 0, 0.2); m.cyl(0, -0.09 * s, 0, 0.01 * s, 0.035 * s, 0.09 * s, lo ? 5 : 7, {}); m.pop();
-    m.color(horn).shine(1); for (const sd of [1, -1]) { Lb(sd * 0.04 * HS, 0.17 * HS, 0.02, sd * 0.06 * HS, 0.25 * HS, -0.06, 0.022, 0.016); Lb(sd * 0.06 * HS, 0.25 * HS, -0.06, sd * 0.07 * HS, 0.25 * HS, -0.14, 0.016, 0.006); }
+    m.setBone(B.HEAD); m.push(); m.tf(0,0,0,0,0,0,s*HS,s*HS,s*HS);
+    mottyGoatFace(m,spec); m.pop();
     if (spec.hat && typeof MottyStoryLook !== 'undefined') MottyStoryLook.buildHatOnDog(m, spec.hat, s * HS, lo);
     // the ears stick out sideways (the springy HAIR bone)
     m.setBone(B.HAIR); m.color(shade(fur, -0.06)).shine(0);
@@ -50911,14 +51442,17 @@ MottyRides.register('w5goatcart', { name: 'Goat Cart', owner: 'livie', kind: 'gr
     m.color('#ffd23a'); m.roundBox(0, 0.76, -0.6, 1.0, 0.08, 0.7, 0.04);
     m.color('#8a5a32'); for (const sx of [-0.7, 0.7]) { m.push(); m.tf(sx, 0.42, -0.5, 0, 0, Math.PI / 2); m.torus(0, 0, 0, 0.4, 0.05, { seg: 14, tseg: 4 }); for (let i = 0; i < 4; i++) { const a = i / 4 * Math.PI; m.limb(Math.cos(a) * 0.38, 0, Math.sin(a) * 0.38, -Math.cos(a) * 0.38, 0, -Math.sin(a) * 0.38, 0.02, 0.02, { seg: 4 }); } m.pop(); }
     m.color('#8a5a32'); for (const sx of [-0.35, 0.35]) m.limb(sx, 0.62, 0.2, sx * 0.7, 0.62, 1.2, 0.03, 0.03, { seg: 4 });
-    // the goat in front (a little statue of patience: Clover)
-    m.push(); m.tf(0, 0, 1.6);
-    m.color('#f4f0e6').shine(1); m.ellipsoid(0, 0.62, 0, 0.2, 0.2, 0.36, { seg: 10, rings: 7 }); m.ellipsoid(0, 0.86, 0.4, 0.11, 0.13, 0.15, { seg: 9, rings: 6 }); m.limb(0, 0.7, 0.22, 0, 0.84, 0.34, 0.09, 0.08, { seg: 6 });
-    for (const [x, z] of [[-0.1, -0.22], [0.1, -0.22], [-0.1, 0.2], [0.1, 0.2]]) { m.color('#f4f0e6'); m.limb(x, 0.5, z, x, 0.06, z, 0.045, 0.035, { seg: 5 }); m.color('#3a2e28'); m.ball(x, 0.04, z, 0.045, { seg: 6, rings: 4 }); }
-    m.color('#c8b898'); for (const sd of [-1, 1]) m.limb(sd * 0.05, 0.98, 0.38, sd * 0.08, 1.08, 0.28, 0.022, 0.008, { seg: 4 });
-    m.color('#e8b8b0'); m.ball(0, 0.84, 0.55, 0.05, { seg: 6, rings: 4 }); m.color('#2a1e18'); for (const sd of [-1, 1]) m.ball(sd * 0.08, 0.9, 0.46, 0.022, { seg: 6, rings: 4 });
-    m.color('#c8323a'); m.push(); m.tf(0, 0.76, 0.3, 0, -0.6); m.torus(0, 0, 0, 0.09, 0.015, { seg: 10, tseg: 3 }); m.pop();
-    m.pop(); m.shine(0);
+    // Clover wears the same coat and markings as the herd.
+    mottyHerdAnimal(m,0,1.52,.81,'#f4f0e6');
+    m.color('#b32832'); m.push(); m.tf(0,.78,1.941,0,-.6);
+    m.torus(0,0,0,.121,.018,{seg:12,tseg:4}); m.pop();
+    m.color('#f8be42'); m.cyl(0,.571,1.986,.044,.028,.069,8);
+    for(const s of [-1,1]){
+      m.color('#783c28'); m.limb(s*.246,.61,1.2,s*.154,.766,1.888,.019,.015,{seg:5,ends:false});
+      m.box(s*.663,.88,-.5,.012,.032,1.46);
+      m.color('#f0c466').shine(2); m.box(s*.664,1.03,-.5,.019,.037,1.486);
+    }
+    m.shine(0);
     return { seat: [0, 0.8, -0.55], w: 1.4, len: 3.4, cols: [{ t: 'box', x: 0, z: 0.2, hx: 0.7, hz: 1.7, y0: 0, y1: 1.0 }] };
   } });
 
@@ -56006,12 +56540,8 @@ function mottyLakeIce(m) {
 }
 // a goose on the ice
 function mottyLakeGoose(m) {
-  m.color('#f4f4f0').shine(1); m.ellipsoid(0, 0.2, 0, 0.13, 0.12, 0.22, { seg: 10, rings: 6 });
-  m.color('#3a3a40'); m.limb(0, 0.26, 0.15, 0, 0.46, 0.2, 0.04, 0.035, { seg: 6 }); m.ball(0, 0.5, 0.22, 0.06, { seg: 8, rings: 5 });
-  m.color('#ffffff'); for (const s of [-1, 1]) m.ellipsoid(s * 0.04, 0.5, 0.24, 0.02, 0.025, 0.02, { seg: 5, rings: 3 });
-  m.color('#ff9a2a'); m.limb(0, 0.49, 0.27, 0, 0.47, 0.36, 0.022, 0.012, { seg: 5 }); for (const s of [-1, 1]) m.limb(s * 0.05, 0.1, 0, s * 0.05, 0.0, 0.02, 0.012, 0.012, { seg: 4 });
-  m.color('#c8c8c0'); for (const s of [-1, 1]) m.ellipsoid(s * 0.12, 0.22, -0.02, 0.03, 0.08, 0.16, { seg: 7, rings: 4 });
-  m.shine(0); return { cols: [] };
+  mottyBird(m,'goose',0,0,.5,'#f4f4f0');
+  return {cols:[]};
 }
 // an ice-fishing hole: dark water in a ring of ice, a little stool and a bucket beside it
 function mottyLakeHole(m) {
@@ -57727,37 +58257,7 @@ MOTTY_W7.crowdSpec = function (i) {
 };
 
 /* ---------------- the cat: its own body plan (the dogs' four-legged rig, our own shapes) ---------------- */
-BurnsRig.builders.w7cat = function (spec) {
-  const s = spec.size || 0.5, body = mottyQuadBody(s, spec.legs || 0.92), B = BURNS_BONES;
-  const fur = spec.fur || '#f0a050', fur2 = spec.fur2 || '#fff4e4', stripe = spec.stripe || '#c8743a';
-  const build = (lo) => {
-    const m = new BurnsMesh(8192), seg = lo ? 9 : 16, rings = lo ? 6 : 10;
-    const E = (cx, cy, cz, rx, ry, rz, o) => m.ellipsoid(cx * s, cy * s, cz * s, rx * s, ry * s, rz * s, Object.assign({ seg, rings }, o || {}));
-    const Lb = (x0, y0, z0, x1, y1, z1, r0, r1) => m.limb(x0 * s, y0 * s, z0 * s, x1 * s, y1 * s, z1 * s, r0 * s, r1 * s, { seg: lo ? 6 : 9 });
-    const L1 = body.L1, L2 = body.L2;
-    m.setBone(B.HIPS); m.color(fur).shine(1); E(0, 0.04, -0.1, 0.15, 0.15, 0.24);
-    m.color(stripe); for (let i = 0; i < 3; i++) E(0, 0.15, -0.2 + i * 0.1, 0.1, 0.04, 0.03);
-    m.setBone(B.CHEST); m.color(fur); E(0, 0.05, 0.06, 0.15, 0.16, 0.18); m.color(fur2); E(0, 0.0, 0.16, 0.1, 0.12, 0.08);
-    // the head: round, a little muzzle, big eyes, triangle ears, whiskers
-    m.setBone(B.HEAD); m.color(fur).shine(1); E(0, 0.1, 0.02, 0.15, 0.135, 0.14);
-    m.color(fur2); E(0, 0.05, 0.12, 0.08, 0.06, 0.06);
-    m.color('#ff8aa8'); E(0, 0.08, 0.175, 0.022, 0.016, 0.014);
-    for (const sd of [1, -1]) { m.color('#9ad85a', 0.1).shine(3); E(sd * 0.06, 0.13, 0.125, 0.034, 0.038, 0.02); m.color('#1a1a1a'); E(sd * 0.062, 0.13, 0.142, 0.012, 0.028, 0.008); if (!lo) { m.color('#ffffff', 0.4); E(sd * 0.07, 0.145, 0.146, 0.007, 0.007, 0.004); } m.emissive(0); }
-    m.color(fur).shine(1); for (const sd of [1, -1]) { m.push(); m.tf(sd * 0.085 * s, 0.22 * s, 0.0); m.extrude([[-0.045 * s, 0], [0.045 * s, 0], [0, 0.085 * s]], 0.03 * s); m.color('#ff9ab8'); m.push(); m.tf(0, 0.01 * s, 0.012 * s); m.extrude([[-0.025 * s, 0], [0.025 * s, 0], [0, 0.05 * s]], 0.01 * s); m.pop(); m.color(fur); m.pop(); }
-    if (!lo) { m.color('#ffffff'); for (const sd of [1, -1]) for (const dy of [-0.01, 0.01]) Lb(sd * 0.04, 0.06 + dy, 0.16, sd * 0.16, 0.07 + dy * 3, 0.15, 0.004, 0.003); }
-    if (spec.hat && typeof MottyStoryLook !== 'undefined') MottyStoryLook.buildHatOnDog(m, spec.hat, s * 1.1, lo);
-    m.setBone(B.HAIR);
-    const leg = (UA, FA, front) => { m.setBone(UA); m.color(fur); Lb(0, 0, 0, 0, -L1, 0, front ? 0.05 : 0.06, 0.045); m.setBone(FA); m.color(front ? fur2 : fur); Lb(0, 0, 0, 0, -L2 + 0.02, 0, 0.042, 0.036); E(0, -L2 / s + 0.0, 0.02, 0.045, 0.03, 0.055); };
-    leg(B.UARM_L, B.FARM_L, true); leg(B.UARM_R, B.FARM_R, true); leg(B.THIGH_L, B.SHIN_L, false); leg(B.THIGH_R, B.SHIN_R, false);
-    // the long tail, up in a curl
-    m.setBone(B.TAIL); m.color(fur); Lb(0, 0, 0, 0, 0.14, -0.06, 0.035, 0.03); Lb(0, 0.14, -0.06, 0.02, 0.28, -0.04, 0.03, 0.025); m.color(stripe); E(0.02, 0.3, -0.03, 0.03, 0.03, 0.03);
-    m.shine(0);
-    return m.geo();
-  };
-  const geo = build(false), lod = build(true);
-  try { const J = BurnsAO.joints(body, MOTTY_QUAD_PARENT, BURNS_NB); for (const G of [geo, lod]) BurnsAO.bake(G.data, 0, G.nv, G.idx, 0, G.count, { joints: J, res: 32, k: 0.7 }); } catch (e) { /* AO is a nicety */ }
-  return { geo, lod, far: lod, nb: BURNS_NB, body, headY: body.headY, height: body.height, spec, parent: MOTTY_QUAD_PARENT, anims: MOTTY_QUAD_ANIMS, playerH: body.height, playerR: 0.3 * s, quad: true };
-};
+BurnsRig.builders.w7cat = mottyTabby;
 
 /* ---- 60_motty_world7_b_build.js ---- */
 /* ============================================================
@@ -57801,6 +58301,15 @@ MOTTY_W7.wallGeo = function (m, x0, z0, x1, z1, o, ox, oz) {
   for (const [p, q] of spans) {
     const mid = (p + q) / 2, len = q - p;
     B(mid, h / 2, len, h, -inS * t / 4, t / 2, out); B(mid, h / 2, len, h, inS * t / 4, t / 2, inn);
+    if (h > 2.8) {
+      const rail = shade(inn, -.05), base = inS * (t / 2 + .023);
+      B(mid,.44,len,.88,inS*(t/2+.008),.02,shade(inn,-.17));
+      B(mid,.887,len,.085,base,.056,rail);
+      B(mid,.076,len,.152,base,.051,rail);
+      B(mid,h-.09,len,.14,base,.062,rail);
+      const bays = Math.ceil(len/1.7);
+      for (let b=1; b<bays; b++) B(p+b*len/bays,.49,.055,.7,base,.028,rail);
+    }
     cols.push(alongX ? { t: 'box', x: mid - ox, z: c - oz, hx: len / 2, hz: t / 2, y0: 0, y1: h } : { t: 'box', x: c - ox, z: mid - oz, hx: t / 2, hz: len / 2, y0: 0, y1: h });
   }
   const gh = o.gapH || 2.7;
@@ -57944,12 +58453,12 @@ MOTTY_W7.trees = function (api) {
   // a cherry tree in full bloom: a dark trunk and a cloud of pink blossom (tinted per copy)
   api.instanceProto('w7_cherry', m => {
     const lo = m.lo;
-    m.color('#5a3a2e').shine(0); m.limb(0, 0, 0, 0.15, 2.0, 0, 0.24, 0.16, { seg: lo ? 6 : 9 }); m.limb(0.1, 1.5, 0, 1.1, 2.4, 0.3, 0.12, 0.06, { seg: 6 }); m.limb(0.05, 1.6, 0, -0.9, 2.5, -0.2, 0.12, 0.06, { seg: 6 });
+    mottyTreeTrunk(m,1,'#5a3a2e');
     for (const [x, y, z, r] of [[0, 3.2, 0, 1.7], [1.2, 2.8, 0.4, 1.2], [-1.2, 2.9, -0.2, 1.25], [0.3, 2.6, 1.1, 1.1], [-0.2, 3.9, -0.3, 1.05], [0.9, 3.5, -0.8, 0.9]]) { m.color(gfx && y < 3.0 ? '#e2c4d0' : '#ffffff').shine(1); mottyCanopy(m, x, y, z, r); }
     if (!lo) { m.color('#ffffff', 0.12); const Q = W.rng(4); for (let i = 0; i < 22; i++) { const a = Q() * TAU, b = Q() * 1.1, r = 1.5 + Q() * 0.3; m.ball(Math.cos(a) * r * Math.cos(b), 3.0 + Math.sin(b) * 1.0, Math.sin(a) * r * Math.cos(b), 0.13, { seg: 5, rings: 3 }); } m.emissive(0); }
     m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2.2 }] };
   }, { near: 55, mid: 170, r: 3.0, far: m => { m.color('#5a3a2e'); m.limb(0, 0, 0, 0, 2.0, 0, 0.24, 0.18, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.1, 0, 1.9, { seg: 6, rings: 4 }); return {}; } });
-  api.instanceProto('w7_leafy', m => { const lo = m.lo; m.color('#6a4a2e'); m.limb(0, 0, 0, 0, 2.4, 0, 0.22, 0.16, { seg: lo ? 6 : 8 }); m.color('#ffffff').shine(1); for (const [x, y, z, r] of [[0, 3.4, 0, 1.6], [1.0, 2.9, 0.3, 1.1], [-1.0, 3.0, -0.2, 1.15], [0.1, 4.2, -0.2, 1.0]]) mottyCanopy(m, x, y, z, r); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2.4 }] }; }, { near: 55, mid: 170, r: 3.0 });
+  api.instanceProto('w7_leafy', m => { const lo = m.lo; mottyTreeTrunk(m,1,'#6a4a2e'); m.color('#ffffff').shine(1); for (const [x, y, z, r] of [[0, 3.4, 0, 1.6], [1.0, 2.9, 0.3, 1.1], [-1.0, 3.0, -0.2, 1.15], [0.1, 4.2, -0.2, 1.0]]) mottyCanopy(m, x, y, z, r); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2.4 }] }; }, { near: 55, mid: 170, r: 3.0 });
   // a city lamp post: a dark green post, a lantern head that glows at night
   api.instanceProto('w7_lamp', m => { m.color('#2a4a3a').shine(2); m.cyl(0, 0, 0, 0.12, 0.08, 0.3, 8); m.limb(0, 0.3, 0, 0, 3.6, 0, 0.06, 0.05, { seg: m.lo ? 5 : 8 }); m.roundBox(0, 3.7, 0, 0.36, 0.08, 0.36, 0.02); m.color('#fff4c8', 0.9).shine(3); m.roundBox(0, 3.95, 0, 0.3, 0.42, 0.3, 0.04); m.emissive(0); m.color('#2a4a3a').shine(2); m.cyl(0, 4.16, 0, 0.26, 0.04, 0.22, 8); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.14, y0: 0, y1: 3.6, camPass: true }] }; }, { near: 50, mid: 140, r: 1.0, shadow: false });
   api.instanceProto('w7_bench', m => { m.color('#2a4a3a').shine(2); for (const sx of [-0.7, 0.7]) { m.roundBox(sx, 0.22, 0, 0.08, 0.44, 0.5, 0.02); m.roundBox(sx, 0.62, -0.22, 0.08, 0.5, 0.06, 0.02); } m.color('#c8925a').shine(1); for (let i = 0; i < 3; i++) m.roundBox(0, 0.46, -0.16 + i * 0.16, 1.7, 0.05, 0.12, 0.015); for (let i = 0; i < 2; i++) m.roundBox(0, 0.68 + i * 0.16, -0.25, 1.7, 0.1, 0.04, 0.015); m.shine(0); return { cols: [{ t: 'box', x: 0, z: 0, hx: 0.85, hz: 0.28, y0: 0, y1: 0.5 }] }; }, { near: 45, mid: 120, r: 1.0 });
@@ -61658,9 +62167,9 @@ MOTTY_W8.tree = {
   round(m, x, z, s, col) { m.color('#6a4a2e'); m.limb(x, 0, z, x + 0.1 * s, 2.2 * s, z, 0.2 * s, 0.13 * s, { seg: 6 }); m.color(col || '#3e8a46'); mottyCanopy(m, x, 2.9 * s, z, 1.3 * s); mottyCanopy(m, x + 0.6 * s, 2.5 * s, z + 0.3 * s, 0.9 * s); mottyCanopy(m, x - 0.6 * s, 2.6 * s, z - 0.2 * s, 0.85 * s); },
   bamboo(m, x, z, s, r) { r = r || mulberry32(Math.round(x * 13 + z * 7)); for (let i = 0; i < 7; i++) { const bx = x + (r() - 0.5) * 1.2, bz = z + (r() - 0.5) * 1.2, H = (3.5 + r() * 2.5) * s, lean = (r() - 0.5) * 0.5; m.color(i % 2 ? '#6aa848' : '#5a9a3e'); m.limb(bx, 0, bz, bx + lean, H, bz + lean * 0.4, 0.07 * s, 0.05 * s, { seg: 5 }); m.color('#3a7a2e'); for (let k = 0; k < 3; k++) m.ellipsoid(bx + lean * (0.6 + k * 0.15), H * (0.62 + k * 0.14), bz, 0.5 * s, 0.12 * s, 0.22 * s, { seg: 6, rings: 3 }); m.color('#4a8a38'); for (let k = 1; k < 4; k++) m.torus(bx + lean * k / 4, H * k / 4, bz + lean * 0.1 * k, 0.075 * s, 0.012, { seg: 6, tseg: 3 }); } },
   pine(m, x, z, s, col, snow) { m.color('#5a3a24'); m.limb(x, 0, z, x, 1.0 * s, z, 0.18 * s, 0.13 * s, { seg: 5 }); if (!snow) { m.push(); m.tf(x, 0, z); mottyEvergreen(m, s * 0.91, col || '#2e6a48'); m.pop(); return; } for (let k = 0; k < 4; k++) { m.color(col || '#2e6a48'); m.cyl(x, (0.7 + k * 0.85) * s, z, (1.55 - k * 0.34) * s, 0.06, 1.25 * s, 9, { smooth: true }); if (snow) { m.color('#f4f8ff'); m.cyl(x, (1.15 + k * 0.85) * s, z, (1.08 - k * 0.27) * s, 0.04, 0.82 * s, 9, { smooth: true }); } } },
-  acacia(m, x, z, s) { m.color('#5a3a26'); m.limb(x, 0, z, x + 0.4 * s, 2.0 * s, z, 0.2 * s, 0.14 * s, { seg: 6 }); m.limb(x + 0.4 * s, 2.0 * s, z, x - 0.9 * s, 3.1 * s, z + 0.2 * s, 0.12 * s, 0.08 * s, { seg: 5 }); m.limb(x + 0.4 * s, 2.0 * s, z, x + 1.4 * s, 3.2 * s, z - 0.2 * s, 0.12 * s, 0.08 * s, { seg: 5 }); m.color('#748a40'); m.ellipsoid(x + 0.2 * s, 3.45 * s, z, 2.6 * s, 0.42 * s, 1.9 * s, { seg: 12, rings: 5 }); m.color('#8fa24e'); m.ellipsoid(x + 0.5 * s, 3.7 * s, z + 0.2 * s, 1.6 * s, 0.3 * s, 1.2 * s, { seg: 10, rings: 4 }); },
-  cypress(m, x, z, s) { m.color('#5a3a24'); m.limb(x, 0, z, x, 0.6 * s, z, 0.14 * s, 0.12 * s, { seg: 5 }); m.color('#2a5a34'); m.ellipsoid(x, 2.6 * s, z, 0.7 * s, 2.4 * s, 0.7 * s, { seg: 10, rings: 7 }); },
-  palm(m, x, z, s) { m.color('#a8784a'); m.limb(x, 0, z, x + 0.5 * s, 4.2 * s, z, 0.2 * s, 0.14 * s, { seg: 6 }); m.color('#3aa84a'); for (let k = 0; k < 6; k++) { const a = k / 6 * TAU; m.push(); m.tf(x + 0.5 * s, 4.2 * s, z, a, 0.5); m.ellipsoid(0, 0, 1.0 * s, 0.35 * s, 0.06 * s, 1.1 * s, { seg: 8, rings: 3 }); m.pop(); } },
+  acacia(m, x, z, s) { m.color('#5a3a26'); m.limb(x, 0, z, x + 0.4 * s, 2.0 * s, z, 0.2 * s, 0.14 * s, { seg: 6 }); m.limb(x + 0.4 * s, 2.0 * s, z, x - 0.9 * s, 3.1 * s, z + 0.2 * s, 0.12 * s, 0.08 * s, { seg: 5 }); m.limb(x + 0.4 * s, 2.0 * s, z, x + 1.4 * s, 3.2 * s, z - 0.2 * s, 0.12 * s, 0.08 * s, { seg: 5 }); m.color('#748a40'); mottyCanopy(m,x+.2*s,3.45*s,z,2.6*s,.53*s,1.9*s,true); m.color('#8fa24e'); mottyCanopy(m,x+.5*s,3.7*s,z+.2*s,1.6*s,.44*s,1.2*s,true); },
+  cypress(m, x, z, s) { m.color('#5a3a24'); m.limb(x, 0, z, x, 0.6 * s, z, 0.14 * s, 0.12 * s, { seg: 5 }); m.color('#2a5a34'); mottyCanopy(m,x,2.6*s,z,.7*s,2.4*s,.7*s,true); },
+  palm: mottyPalm,
   grass(m, x, z, s, col) { m.color(col || '#d8b860'); for (let k = 0; k < 5; k++) { const a = k * 1.3; m.limb(x, 0, z, x + Math.sin(a) * 0.3 * s, (0.7 + (k % 2) * 0.3) * s, z + Math.cos(a) * 0.2 * s, 0.06 * s, 0.01, { seg: 3 }); } },
   flowers(m, x, z, cols) { for (let k = 0; k < 6; k++) { const a = k * 1.1, r = 0.15 + (k % 3) * 0.12; m.color('#3a8a3a'); m.limb(x + Math.sin(a) * r, 0, z + Math.cos(a) * r, x + Math.sin(a) * r, 0.3, z + Math.cos(a) * r, 0.015, 0.01, { seg: 3 }); m.color(cols[k % cols.length]); m.ball(x + Math.sin(a) * r, 0.32, z + Math.cos(a) * r, 0.07, { seg: 5, rings: 3 }); } }
 };
@@ -61754,10 +62263,27 @@ MOTTY_W8.buildDepart = function (api) {
       m.emissive(0);
     }
     m.color('#c6c5eb', 0.23); m.box(18, 5, 10, 18, 10, 10);
-    m.color('#a3add4', 0.24); m.ellipsoid(18, 11, 10, 5, 5, 5, { seg: 18, rings: 8 });
-    m.color('#ffe8bb', 0.47); m.box(18, 10.1, 10, 19, 0.55, 11);
-    for (let j = -4; j <= 4; j++) m.box(18 + 1.95 * j, 6.9, 4.8, 0.55, 5.6, 0.6);
-    m.box(18, 16.5, 10, 1.2, 2.7, 1.2); m.emissive(0);
+    m.color('#ffd9a7', .33); m.box(18,10.1,10,19,.44,11);
+    m.box(18,4.03,10,18.8,.42,11);
+    for (let j=-4; j<=4; j++) {
+      const px = 18 + 1.95*j;
+      m.color('#cec4ce',.24); m.cyl(px,4.2,4.76,.363,.276,5.52,8);
+      m.color('#ffdda4',.42); m.box(px,9.71,4.72,.92,.34,.89);
+      if (j<4) { m.color('#504875',.16); m.box(px+.97,6.24,4.98,.86,3.65,.09); }
+    }
+    // Stepped drum, copper dome and gilded lantern on the skyline.
+    m.push(); m.tf(18,0,10);
+    m.color('#a3add4',.25);
+    m.lathe([[4.27,10.21],[4.2,11.67],[4.48,11.72,'#ffe0a0'],[4.48,11.96,'#ffe0a0'],
+      [4.18,12.04,'#526698'],[3.97,12.9],[3.48,13.94],[2.76,14.8],
+      [1.81,15.46],[.84,15.77],[.79,16.09,'#ffcf89'],[.62,16.14],[.62,17.1],
+      [.75,17.18,'#ffcf89'],[.53,17.51],[0,18.14,'#ffdd93']],{seg:18});
+    m.color('#ffe9ad',.65);
+    for (let j=0; j<18; j++) {
+      const a = j*TAU/18;
+      m.cyl(4.2*Math.cos(a),10.37,4.2*Math.sin(a),.14,.14,1.32,5);
+    }
+    m.pop(); m.emissive(0);
     m.lo = false; return { cols: [] };
   }, { noAO: true }); W.departCity.x = X; W.departCity.z = Z + 58; W.departCity.noCollide = true; W.departCity.noCull = true; });
   // Broken columns of amber and lavender reflected by the river, all in the water batch.
@@ -62504,25 +63030,7 @@ MOTTY_W8.PET_IDS = ['cat', 'cub1', 'cub2'];
 }
 
 /* ---------------- a little cat (the opening; our own toy shapes on the four-legged rig) ---------------- */
-BurnsRig.builders.w8cat = function (spec) {
-  const s = spec.size || 0.5, body = mottyQuadBody(s, 0.92), B = BURNS_BONES, fur = spec.fur || '#f0a050', fur2 = spec.fur2 || '#fff4e4';
-  const build = (lo) => {
-    const m = new BurnsMesh(6000), seg = lo ? 9 : 14, rings = lo ? 6 : 9;
-    const E = (cx, cy, cz, rx, ry, rz) => m.ellipsoid(cx * s, cy * s, cz * s, rx * s, ry * s, rz * s, { seg, rings });
-    const Lb = (x0, y0, z0, x1, y1, z1, r0, r1) => m.limb(x0 * s, y0 * s, z0 * s, x1 * s, y1 * s, z1 * s, r0 * s, r1 * s, { seg: lo ? 6 : 8 });
-    m.setBone(B.HIPS); m.color(fur).shine(1); E(0, 0.04, -0.1, 0.15, 0.15, 0.24);
-    m.setBone(B.CHEST); E(0, 0.05, 0.06, 0.15, 0.16, 0.18); m.color(fur2); E(0, 0.0, 0.16, 0.1, 0.12, 0.08);
-    m.setBone(B.HEAD); m.color(fur); E(0, 0.1, 0.02, 0.15, 0.135, 0.14); m.color(fur2); E(0, 0.05, 0.12, 0.08, 0.06, 0.06); m.color('#ff8aa8'); E(0, 0.08, 0.175, 0.022, 0.016, 0.014);
-    for (const sd of [1, -1]) { m.color('#9ad85a', 0.1).shine(3); E(sd * 0.06, 0.13, 0.125, 0.034, 0.038, 0.02); m.color('#1a1a1a'); E(sd * 0.062, 0.13, 0.142, 0.012, 0.028, 0.008); m.emissive(0); }
-    m.color(fur).shine(1); for (const sd of [1, -1]) { m.push(); m.tf(sd * 0.085 * s, 0.22 * s, 0.0); m.extrude([[-0.045 * s, 0], [0.045 * s, 0], [0, 0.085 * s]], 0.03 * s); m.pop(); }
-    const leg = (UA, FA) => { m.setBone(UA); m.color(fur); Lb(0, 0, 0, 0, -body.L1 / s, 0, 0.05, 0.045); m.setBone(FA); Lb(0, 0, 0, 0, -body.L2 / s + 0.02, 0, 0.042, 0.036); };
-    leg(B.UARM_L, B.FARM_L); leg(B.UARM_R, B.FARM_R); leg(B.THIGH_L, B.SHIN_L); leg(B.THIGH_R, B.SHIN_R);
-    m.setBone(B.TAIL); m.color(fur); Lb(0, 0, 0, 0, 0.14, -0.06, 0.035, 0.03); Lb(0, 0.14, -0.06, 0.02, 0.28, -0.04, 0.03, 0.025);
-    m.shine(0); return m.geo();
-  };
-  const geo = build(false), lod = build(true);
-  return { geo, lod, far: lod, nb: BURNS_NB, body, headY: body.headY, height: body.height, spec, parent: MOTTY_QUAD_PARENT, anims: MOTTY_QUAD_ANIMS, playerH: body.height, playerR: 0.3 * s, quad: true };
-};
+BurnsRig.builders.w8cat = mottyTabby;
 
 /* ---------------- the people at each stop (our own; family names end in -O, these do not) ---------------- */
 MOTTY_W8.localSpec = function (id) {
