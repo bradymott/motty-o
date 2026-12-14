@@ -40,7 +40,7 @@ noscript p { position: fixed; inset: 0; display: grid; place-items: center; font
 <body>
 <canvas id="game" aria-label="Super Motty-O" tabindex="0"></canvas>
 <noscript><p>Super Motty-O needs JavaScript to run.</p></noscript>
-<script>const MOTTY_PICKER_ART = {"brady":"picker/brady-5c5a141091.webp","chinka":"picker/chinka-a02a17e33f.webp","daisy":"picker/daisy-8a9970648b.webp","erma":"picker/erma-d2537f913d.webp","henry":"picker/henry-a230565221.webp","livie":"picker/livie-af7ea53dfe.webp","megan":"picker/megan-7f4ce72e4e.webp","motty":"picker/motty-6f3588e9eb.webp","riley":"picker/riley-3a66d59c8c.webp","tt":"picker/tt-547025986f.webp","winston":"picker/winston-17b2731508.webp"};
+<script>const MOTTY_PICKER_ART = {"brady":"picker/brady-5c5a141091.webp","chinka":"picker/chinka-a02a17e33f.webp","daisy":"picker/daisy-8a9970648b.webp","erma":"picker/erma-d2537f913d.webp","henry":"picker/henry-a230565221.webp","livie":"picker/livie-af7ea53dfe.webp","megan":"picker/megan-7f4ce72e4e.webp","motty":"picker/motty-21eab9d5b6.webp","riley":"picker/riley-3a66d59c8c.webp","tt":"picker/tt-547025986f.webp","winston":"picker/winston-17b2731508.webp"};
 const MOTTY_MODEL_VERSIONS = {"brady.glb":"d3d726d9f6","chinka.glb":"9a8cd97286","count.glb":"8bebbda0e4","daisy.glb":"fcab45592f","erma.glb":"2e6e03942a","henry.glb":"7be679f89b","livie.glb":"df1bd87edb","megan.glb":"df3e34261d","motty.glb":"a3b0ffede1","riley.glb":"ef9d12c270","tt.glb":"400707a528","tucker.glb":"1a2cce61b6","william.glb":"6f279f2a34","winston.glb":"3699d18441"};
 const MOTTY_LOCAL_MODELS = null;
 (function(){
@@ -2706,7 +2706,7 @@ const Sound = (() => {
     } catch (e) { /* ignore */ }
     release(m, Math.round(tc * 9000) + 600);
   }
-  function startTimer() { if (!timer) { try { timer = setInterval(tick, TICK_MS); } catch (e) { timer = null; } } }
+  function startTimer() { if (!timer && ctx && ctx.state === 'running' && !userPaused) { try { timer = setInterval(tick, TICK_MS); } catch (e) { timer = null; } } }
   function stopTimer() { if (timer) { try { clearInterval(timer); } catch (e) { /* ignore */ } timer = null; } }
 
   // name: what was asked for (currentTrack, the music clock); real: the track that plays
@@ -2721,8 +2721,7 @@ const Sound = (() => {
     else o.out.gain.linearRampToValueAtTime(cfg.mg, now + 0.06);
     if (cfg.dl) delayNode.delayTime.setTargetAtTime(cfg.dt, now, 0.05);
     mus = { name, real, cfg, step: 0, abs: 0, loopN: 0, next: now + 0.06, o, end: 0 };   // abs: steps scheduled since the track started (the music clock)
-    if (!userPaused) startTimer();
-    tick();
+    if (!userPaused && ctx.state === 'running') { startTimer(); tick(); }
   }
 
   function tick() {
@@ -2838,6 +2837,14 @@ const Sound = (() => {
       const b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource();
       s.buffer = b; s.connect(ctx.destination); s.start(0);
     } catch (e) { /* ignore */ }
+  }
+  // Try once at the title. A suspended context waits for the existing
+  // canvas touch/key handlers. No polling, second context or duplicate song.
+  function autoplay() {
+    if (dead || userPaused || !musicVol || !pending || ctx) return;
+    init();
+    if (!ctx) { dead = !AC; return; } // a gesture may be required to construct it
+    music(pending);
   }
   function unlock() {
     try {
@@ -3010,12 +3017,15 @@ const Sound = (() => {
   }
 
   const api = {
-    unlock, play, music, stopMusic, setMusicVolume, setSfxVolume, setTempoBoost, setRetro, engine, suspend, resume,
+    autoplay, unlock, play, music, stopMusic, setMusicVolume, setSfxVolume, setTempoBoost, setRetro, engine, suspend, resume,
     get currentTrack() { try { return mus ? mus.name : (pending || null); } catch (e) { return null; } },
     // the tune really playing (after the resolver), for the jukebox and tests
     get playingTrack() { try { return mus ? mus.real : null; } catch (e) { return null; } },
     musicClock,
     get enabled() { return !dead; },
+    get musicNeedsTap() {
+      return !dead && !userPaused && musicVol > 0 && !!(mus || pending) && (!ctx || ctx.state !== 'running');
+    },
     get retro() { return retro; },
     sfxNames: Object.keys(SFX),
     get trackNames() { return Object.keys(TRACKS); },
@@ -4501,7 +4511,7 @@ void main(){
     const skinFS = `precision highp float;
 varying vec3 vW; varying vec3 vN; varying vec4 vC; varying vec2 vT; varying float vG; varying vec3 vL;
 uniform sampler2D uTex;
-uniform vec4 uTint; uniform vec3 uRimC; uniform float uRim; uniform vec2 uLookRim;
+uniform vec4 uTint; uniform vec3 uRimC; uniform float uRim; uniform vec2 uLookRim; uniform float uBrimFill;
 ${BURNS_GLSL_LIGHT}
 void main(){
   vec4 t = texture2D(uTex, vT);
@@ -4527,7 +4537,17 @@ void main(){
 #endif
   float e = vC.a;
   float sh = mix(bShadow(vW, n), 1.0, step(0.6, e));
+  // Local coordinates stay attached to the moving face, including in close-ups.
+  // Borrow light from the scene so a night shot still looks like night.
+  float fill = 0.0;
+  if (uBrimFill > 0.0) {
+    vec3 p = vL * 100.0;
+    fill = uBrimFill * smoothstep(1.345,1.447,p.z) * (1.0-smoothstep(1.56,1.61,p.z))
+         * smoothstep(0.055,0.145,-p.y) * (1.0-smoothstep(0.155,0.21,abs(p.x)));
+    sh = mix(sh, 1.0, 0.68 * fill);
+  }
   vec3 c = mix(bShade(alb, n, vW, vG, 0.4, sh), alb * uEmB, e);
+  if (uBrimFill > 0.0) c += fill * max(vec3(0.0), alb * (0.75 * uSky + 0.57 * uKeyC) - 0.24 * c);
   // warm light bleeding through skin-like albedo at the terminator (cheap subsurface)
   float sk = smoothstep(0.06, 0.22, srgb.r - srgb.b) * step(srgb.b, srgb.g) * step(srgb.g, srgb.r) * (1.0 - e);
   float nl = dot(n, uKeyD);
@@ -6566,6 +6586,7 @@ BurnsRenderer.prototype.skinW = function (geo, palette, n, tint, face, rim) {
   }
   const u = p.u, tx = geo.tex || null;   // geo.tex: a textured model (its own base-colour map, sampled at the file's UVs)
   gl.uniform4fv(u.uB, bones);
+  gl.uniform1f(u.uBrimFill, tx?.brimFill || 0);
   if (tint) gl.uniform4f(u.uTint, tint[0], tint[1], tint[2], tint[3]); else gl.uniform4f(u.uTint, 0, 0, 0, 0);
   gl.uniform3f(u.uFace, BURNS_ATLAS.faceV0, BURNS_ATLAS.faceV1, tx ? 0 : (face || 0) * BURNS_ATLAS.faceRowV);
   if (tx) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(tx)); }
@@ -8332,7 +8353,8 @@ class BurnsMesh {
       out.n[0] = nx / l; out.n[1] = ny / l; out.n[2] = nz / l;
       if (P[2]) out.col = burnsRGB(P[2]);
       if (P[3] !== undefined) out.e = P[3];
-      if (o.uv) { const R = o.uv, ur = o.uvRepeat || (full ? 2 : 1), tt = ((i / seg) * ur) % 2; out.uv = [lerp(R.u0, R.u1, tt <= 1 ? tt : 2 - tt), lerp(R.v0, R.v1, clamp(len ? acc[j] / len : 0, 0, 1))]; }
+      if (o.profileUV) out.uv = o.profileUV(th, P[1]);
+      else if (o.uv) { const R = o.uv, ur = o.uvRepeat || (full ? 2 : 1), tt = ((i / seg) * ur) % 2; out.uv = [lerp(R.u0, R.u1, tt <= 1 ? tt : 2 - tt), lerp(R.v0, R.v1, clamp(len ? acc[j] / len : 0, 0, 1))]; }
     });
     if (o.caps) {
       // flat caps where the profile ends away from the axis
@@ -9384,7 +9406,16 @@ const BurnsRound = (() => {
       seg: (hi, l) => lo ? (lo === 'far' && l > 4 ? Math.max(4, Math.round(l * 0.7)) : l) : hi, far: lo === 'far',
       parent: null, wicks: []
     };
+    // People with procedural bodies share these contours at all three distances.
+    const neighbour = !fur && !costume && !S.mottyId && (S.kind === 'townsfolk' || S.neighbour);
+    A.neighbour = neighbour;
     A.torso = torsoProfile(h, w, fem);
+    if (neighbour) {
+      A.torso[1][0] = .172 * w;
+      A.torso[2][0] = .174 * w;
+      A.torso[3][0] = (fem ? .159 : .181) * w;
+      A.torso[6][0] = .21 * w;
+    }
     const pat = n => n ? BURNS_ATLAS.pattern(n) : null;
     const disco = costume === 'disco';
     const topPat = pat(top.pattern) || (disco ? pat('disco') : null);
@@ -9448,7 +9479,15 @@ const BurnsRound = (() => {
     else rows = bands(A.torso, [0.49 * h], y => y > 0.49 * h ? skin : C.top);
     const tUV = topPat && !bare ? topPat : (paint && bare ? paint : (fur && fur.pattern ? pat(fur.pattern) : null));
     m.color(torsoCol).shine(disco ? 3 : bare ? skinGloss : 0);
-    m.lathe(rows, { seg: A.seg(20, 10), sz: TZ, uv: tUV, rMod: fem ? ((th, t) => 1 + 0.07 * Math.pow(Math.max(0, Math.cos(th)), 3) * sm(0.45, 0.62, t) * sm(0.86, 0.68, t)) : null });
+    // Project the print onto the jersey itself so the number bends with
+    // the cloth and shares its normals, even as the mesh changes detail.
+    const print = top.print && pat(top.print);
+    const profileUV = print && ((th, y) => {
+      const u = clamp(.5 + (th > Math.PI ? th-TAU : th) / 1.28, 0, 1);
+      const v = Math.cos(th) < 0 ? 0 : clamp((.42-y/h) / .30, 0, 1);
+      return [lerp(print.u0, print.u1, u), lerp(print.v0, print.v1, v)];
+    });
+    m.lathe(rows, { seg: A.seg(20, 10), sz: TZ, uv: tUV, profileUV, rMod: fem ? ((th, t) => 1 + 0.07 * Math.pow(Math.max(0, Math.cos(th)), 3) * sm(0.45, 0.62, t) * sm(0.86, 0.68, t)) : null });
     m.shine(0);
     if (fur && fur.belly) { m.color(fur.belly); m.ellipsoid(0, 0.27 * h, 0.2 * w * TZ * 0.82, 0.12 * w, 0.18 * h, 0.05); }
     if (!fur && (topKind === 'tee' || topKind === 'button' || topKind === 'hoodie' || topKind === 'long') && !lo && top.neckline !== false) { m.color(shade(C.top, -0.18));   // (top.neckline: false = no ring at the neck)
@@ -9509,23 +9548,40 @@ const BurnsRound = (() => {
     else {
       const R = BURNS_ATLAS.face(S.face || 'friendly');
       m.color(skin).shine(skinGloss);
-      m.ellipsoid(HD.cx, HD.cy, HD.cz, HD.rx, HD.ry, HD.rz, {
+      if (neighbour) {
+        // Maintain the atlas coordinates as the cheek, temple and jaw change.
+        const jaw = S.jaw ?? (h < .8 ? .04 : fem ? .20 : .11);
+        m.surf(A.seg(24, 14), A.seg(16, 9), (u,v,p) => {
+          const a = (u - .5) * TAU, t = v * Math.PI, r = Math.sin(t);
+          const chin = sm(.56, .89, v), cheek = Math.exp(-((v-.60)**2) * 100);
+          p[0] = HD.rx * r * Math.sin(a) * (1 - jaw * chin + .036 * cheek);
+          p[1] = HD.cy + HD.ry * Math.cos(t);
+          p[2] = HD.cz + HD.rz * r * Math.cos(a) + .013 * chin;
+        }, { out: [0,HD.cy,HD.cz], uvFn: (u,v) => [
+          lerp(R.u0,R.u1,clamp(.5 + (u-.5)*Math.PI/TF,0,1)),
+          lerp(R.v0,R.v1,clamp((v*Math.PI-PH0)/(PH1-PH0),0,1))] });
+      } else m.ellipsoid(HD.cx, HD.cy, HD.cz, HD.rx, HD.ry, HD.rz, {
         seg: A.seg(22, 12), rings: A.seg(15, 8), theta0: -Math.PI, theta1: Math.PI,
         uvFn: (x, y, z) => {
           const th = Math.atan2(x / HD.rx, z / HD.rz), ph = Math.acos(clamp(y / HD.ry, -1, 1));
           return [lerp(R.u0, R.u1, clamp(0.5 + th / (2 * TF), 0, 1)), lerp(R.v0, R.v1, clamp((ph - PH0) / (PH1 - PH0), 0, 1))];
         }
       });
-      m.color(shade(skin, -0.015)); m.ellipsoid(0, 0.172, HD.cz + HD.rz * 0.975, 0.022, 0.03, 0.026, { seg: A.seg(10, 6), rings: A.seg(7, 4) });
+      m.color(shade(skin, -0.015)); m.ellipsoid(0, 0.172, HD.cz + HD.rz * 0.975, neighbour ? .026 : .022, neighbour ? .022 : .03, 0.026, { seg: A.seg(10, 6), rings: A.seg(7, 4) });
       m.color(shade(skin, -0.07));
       for (const sd of [1, -1]) { const p = headPt(sd * Math.PI / 2, 1.66, -0.012); m.ellipsoid(p[0], p[1], p[2] - 0.008, 0.024, 0.05, 0.036, { seg: A.seg(8, 6), rings: A.seg(6, 4) }); }
       m.shine(0);
+    }
+    if (neighbour && !lo) {
+      m.color(shade(skinSh, -.09));
+      for (const sign of [-1,1]) m.ellipsoid(sign*.184,.187,.03,.013,.027,.009,{seg:7,rings:4});
     }
     if (S.beard) BURNS_GEAR.acc.beard3d(m, A, S.beard);
     // hair (hidden under helmets / hoods)
     const hood = costume === 'spaceman' || costume === 'unicorn' || S.hood;
     if (!hood && !fur) buildHair(m, A);
     else if (costume === 'unicorn' && S.hair && S.hair.style === 'bun') { m.setBone(B.HAIR); m.color(S.hair.col).shine(2); m.push(); m.tf(0, -0.34, 0.12); m.ellipsoid(0, 0.44, -0.2, 0.08, 0.075, 0.075); m.pop(); m.shine(0); m.setBone(B.HEAD); }
+    if (neighbour && BURNS_GEAR.acc.neighbour) BURNS_GEAR.acc.neighbour(m,A);
     // head gear
     m.setBone(B.HEAD);
     const gl = costume === 'spaceman' ? 'visor' : S.glasses;
@@ -9543,19 +9599,28 @@ const BurnsRound = (() => {
       const armSkin = !longSleeve, armCol = fur ? (fur.limb || fur.col) : longSleeve ? C.top : skin;
       const armUV = fur && fur.limbPattern ? pat(fur.limbPattern) : (armSkin && tatt ? tatt : (longSleeve && topPat ? topPat : null));
       m.color(fur ? fur.col : (shortSleeve || longSleeve || topKind === 'vest') && !bare ? C.top : skin).shine(armSkin && !shortSleeve ? skinGloss : 0);
-      m.ellipsoid(0, -0.026, 0, 0.063, 0.064, 0.061, { seg: A.seg(12, 8), rings: A.seg(8, 5) });
+      if (neighbour) {
+        // Round the shoulder into the shirt instead of leaving a seam at the joint.
+        if (coat) m.color(coat.col);
+        m.ellipsoid(-side*.03,-.026,0,.106,.088,.087,{seg:A.seg(11,7),rings:A.seg(7,4)});
+      } else m.ellipsoid(0, -0.026, 0, 0.063, 0.064, 0.061, { seg: A.seg(12, 8), rings: A.seg(8, 5) });
       m.color(armCol).shine(armSkin ? skinGloss : disco ? 3 : 0);
-      m.limb(0, 0, 0, 0, -0.25 * h, 0, 0.062, 0.053, { seg: A.seg(12, 7), uv: armUV, uvRepeat: 2 });
+      m.limb(0, neighbour && shortSleeve ? -.061 : 0, 0, 0, -0.25 * h, 0, neighbour ? .072 : .062, neighbour ? .06 : .053, { seg: A.seg(12, 7), uv: armUV, uvRepeat: 2 });
       m.shine(0);
       if (shortSleeve && !bare && !fur) {
-        m.color(C.top); m.lathe([[0, 0.09], [0.045, 0.082], [0.068, 0.03], [0.072, -0.07], [0.069, -0.115], [0.06, -0.125]], { seg: A.seg(12, 8), uv: topPat || null });
+        m.color(C.top);
+        if (neighbour) {
+          const trim = S.trim || shade(C.top, -.22);
+          m.lathe([[.069,-.132,trim],[.082,-.128,trim],[.083,-.11,trim],[.082,-.107,C.top],
+            [.089,-.025],[.082,.019],[.052,.048],[0,.06]],{seg:A.seg(12,8),uv:topPat || null});
+        } else m.lathe([[0, 0.09], [0.045, 0.082], [0.068, 0.03], [0.072, -0.07], [0.069, -0.115], [0.06, -0.125]], { seg: A.seg(12, 8), uv: topPat || null });
       }
       if (S.led) { m.color(S.led, 1); m.limb(0, -0.02, 0.062, 0, -0.24 * h, 0.054, 0.007, 0.007, { seg: 4 }); m.emissive(0); }
       if (coat) { const T = coat.kind === 'fur' ? 0.03 : 0.016; m.color(coat.col); m.limb(0, 0.01, 0, 0, -0.26 * h, 0, 0.078 + T, 0.07 + T, { seg: A.seg(12, 7), uv: coat.kind === 'fur' ? pat('fur') : null }); }
       if (costume === 'spaceman' && !lo) { m.color('#38f2ff', 1); m.limb(side * 0.064, -0.03, 0, side * 0.056, -0.24, 0, 0.007, 0.007, { seg: 4 }); m.emissive(0); }
       m.setBone(FA);
       m.color(armCol).shine(armSkin ? skinGloss : disco ? 3 : 0);
-      m.limb(0, 0, 0, 0, -0.205, 0, 0.054, 0.043, { seg: A.seg(12, 7), uv: armUV, uvRepeat: 2 });
+      m.limb(0, 0, 0, 0, -0.205, 0, neighbour ? .063 : .054, neighbour ? .047 : .043, { seg: A.seg(12, 7), uv: armUV, uvRepeat: 2 });
       m.shine(0);
       if (longSleeve && !fur) { m.color(shade(C.top, -0.14)); m.push(); m.tf(0, -0.205, 0); m.torus(0, 0, 0, 0.046, 0.012, { seg: A.seg(12, 8), tseg: 4 }); m.pop(); }
       if (coat) {
@@ -9571,8 +9636,14 @@ const BurnsRound = (() => {
       if (fur && fur.paws) fur.paws(m, A, side, 'hand');
       else {
         m.color(handCol).shine(costume === 'spaceman' ? 2 : skinGloss);
-        m.ellipsoid(0, -0.283, 0.004, 0.031, 0.066, 0.047, { seg: A.seg(10, 6), rings: A.seg(7, 5) });
-        m.ellipsoid(-side * 0.008, -0.256, 0.042, 0.016, 0.031, 0.017, { seg: A.seg(7, 5), rings: A.seg(5, 4) });
+        if (neighbour && !lo && !S.gloves) {
+          m.ellipsoid(0,-.268,.003,.038,.051,.049,{seg:9,rings:6});
+          for (let i=0; i<4; i++) {
+            const z = .037 - i*.022;
+            m.limb(0,-.286,z,-side*.009,-.334 + .005*(i-1)**2,z-.003,.015,.011,{seg:5});
+          }
+        } else m.ellipsoid(0, -0.283, 0.004, 0.031, 0.066, 0.047, { seg: A.seg(10, 6), rings: A.seg(7, 5) });
+        m.ellipsoid(-side * 0.008, -0.256, 0.042, neighbour ? .022 : .016, .031, .017, { seg: A.seg(7, 5), rings: A.seg(5, 4) });
         if (S.gloves && !lo) { m.color(skin).shine(skinGloss); m.ellipsoid(0, -0.33, 0.006, 0.027, 0.03, 0.04, { seg: 8, rings: 5 }); }
         m.shine(0);
       }
@@ -9662,6 +9733,21 @@ const BurnsRound = (() => {
     if (style === 'buzz' || style === 'mohawk') m.color(shade(col, 0.08));
     A.hairCap(cap);
     m.shine(0);
+    if (A.neighbour && ['curly', 'swoop', 'messy'].includes(style)) {
+      // The swept fringe is built by the neighbour accessory. Root the
+      // curls in the cap so that no tufts detach as the head turns.
+      if (style === 'curly' && !A.far) {
+        m.color(col).shine(1);
+        const n = A.lo ? 9 : 15;
+        for (let i = 0; i < n; i++) {
+          const th = i * TAU / n;
+          const p = headPt(th, .98 - .25 * Math.cos(th) + .08 * Math.sin(th * 3), .012);
+          m.ball(...p, .05 + .007 * Math.cos(th * 5), { seg: A.seg(8, 5), rings: A.seg(5, 3) });
+        }
+        m.shine(0);
+      }
+      return;
+    }
     if (style === 'buzz') return;
     if (style === 'mohawk') {
       const mc = S.mohawkCol || BURNS_NEON[(S.seed || 1) % 7]; m.color(mc).shine(2);
@@ -9841,7 +9927,10 @@ const BurnsRound = (() => {
       m.shine(0); return;
     }
     m.surf(A.lo ? 8 : 16, A.lo ? 4 : 7, (u, v, out) => {
-      const th = (u - 0.5) * 2 * 1.45, ph = lerp(1.78, 2.95, v);
+      const th = (u - 0.5) * 2 * 1.45;
+      // Leave room for the animated smile and the talking mouth.
+      const lip = A.neighbour ? 1.70 + .69 * (1 - BurnsM.smoothstep(.38, .94, Math.abs(th))) : 1.78;
+      const ph = lerp(lip, 2.95, v);
       const k = Math.sin(u * Math.PI);                      // thickest at the chin
       let d = 0.006 + (bd.trim ? 0.01 : 0.022) * k + lump * Math.sin(u * 23 + v * 7) * k;
       d = lerp(d, -0.01, BurnsM.smoothstep(0.1, 0.0, Math.min(u, 1 - u)));
@@ -9849,7 +9938,7 @@ const BurnsRound = (() => {
       const drop = (bd.trim ? 0.3 : 1) * len * k * k * BurnsM.smoothstep(0.3, 1, v);
       out[0] = P[0]; out[1] = P[1] - drop; out[2] = P[2] + drop * 0.35;
     }, { out: [HD.cx, HD.cy + 0.05, HD.cz] });
-    if (!bd.noMustache) { const a = hp(0.3, 1.98, 0.014), b = hp(-0.3, 1.98, 0.014), c = hp(0, 1.93, 0.024); m.limb(a[0], a[1] - 0.012, a[2], c[0], c[1], c[2], 0.012, 0.02, { seg: 6 }); m.limb(c[0], c[1], c[2], b[0], b[1] - 0.012, b[2], 0.02, 0.012, { seg: 6 }); }
+    if (!bd.noMustache && !A.neighbour) { const a = hp(0.3, 1.98, 0.014), b = hp(-0.3, 1.98, 0.014), c = hp(0, 1.93, 0.024); m.limb(a[0], a[1] - 0.012, a[2], c[0], c[1], c[2], 0.012, 0.02, { seg: 6 }); m.limb(c[0], c[1], c[2], b[0], b[1] - 0.012, b[2], 0.02, 0.012, { seg: 6 }); }
     m.shine(0);
   });
   /* ---- neck / chest pieces ---- */
@@ -18663,6 +18752,101 @@ const MottyVillain = {
   };
 }
 
+/* ---- 50_motty_bb_neighbours.js ---- */
+/* Neighbours share the existing face atlas, animation rig and material.
+   Geometry is built once, with smaller versions for crowds and long shots. */
+{
+  const B = BURNS_BONES;
+  BurnsRig.defineAcc('neighbour', (m,A) => {
+    const {S,lo,far,top,bot,fem,h,w} = A, H = S.hair;
+    const trim = S.trim || shade(top.col,-.26);
+    const cloth = (r,y,z,col,rx,ry,rz,roll=0) => {
+      m.push(); m.tf(r,y,z,0,0,roll); m.color(col);
+      m.ellipsoid(0,0,0,rx,ry,rz,{seg:lo?7:10,rings:lo?4:6}); m.pop();
+    };
+    // Tapered, swept locks follow the skull. Keep a readable parting even
+    // when the side locks and highlights disappear at the far distance.
+    m.setBone(B.HEAD);
+    if (H && !['none','bald','buzz','mohawk'].includes(H.style)) {
+      const side = S.part || ((S.seed || 0) % 2 ? 1 : -1);
+      const c = H.col, hi = H.hi || shade(c,.2);
+      m.shine(1);
+      if (!S.hat) {
+        const loose = ['short','messy','swoop'].includes(H.style);
+        const n = far ? 1 : lo ? 2 : loose ? 4 : 3;
+        for (let i=0;i<n;i++) {
+          const x = side*(.038+i*.022), y = .374-i*.009;
+          cloth(x,y,.125-i*.012,i%2?shade(c,.06):c,.13-i*.011,.052,.067,side*(-.35-i*.19));
+        }
+        cloth(-side*.10,.343,.105,c,.099,.050,.060,side*.78);
+        if (!lo) {
+          cloth(side*.038,.39,.185,hi,.071,.005,.005,-side*.36);
+          cloth(-side*.11,.36,.157,hi,.038,.004,.006,side*.78);
+        }
+      }
+      if (!far) for (const sign of [-1,1]) {
+        const curl = fem || H.style === 'wavy';
+        cloth(sign*.17,.264,.073,c,.037,.086,.048,sign*.24);
+        if (curl && !lo) cloth(sign*.177,.213,.079,shade(c,.07),.019,.06,.026,-sign*.17);
+      }
+      m.shine(0);
+    }
+    if (far) return;
+    if (fem && !lo && !S.acc?.includes('mottyHoops')) {
+      for (const sign of [-1,1]) {
+        m.color('#ffca55').shine(3); m.ball(sign*.186,.152,.047,.014,{seg:7,rings:4});
+        cloth(sign*.19,.123,.045,'#fff3cc',.012,.019,.012);
+      }
+      m.shine(0);
+    }
+    m.setBone(B.CHEST);
+    // Edge piping, placket and knit cuffs use the shirt's own profile.
+    if (['tee','long','tank'].includes(top.kind) && !S.coat && !S.vest) {
+      const y = top.kind === 'tank' ? .43 : .473;
+      m.color(trim);
+      m.lathe([y-.026,y-.019,y].map(t=>[A.torsoR(t*h)+.005,t*h]),{seg:A.seg(18,10),sz:.68});
+    }
+    if (S.vest === 'fleece' || top.kind === 'button' && !S.coat && !A.has('w8Apron')) {
+      const lift = S.vest ? .031 : .009;
+      const seam = S.vest ? shade(S.vestCol || '#223055',.3) : shade(top.col,-.12);
+      m.color(seam); m.surf(1,5,(u,v,p)=>{
+        const y = (.02+.42*v)*h;
+        p[0] = (u-.5)*.023; p[1] = y; p[2] = A.torsoR(y)*A.TZ + lift;
+      },{out:[0,0,0]});
+      if (!lo) {
+        m.color(trim);m.roundBox(-.099*w,.277*h,.114*w+lift,.088,.092*h,.012,.008);
+        m.color(shade(trim,.32));m.roundBox(-.099*w,.312*h,.117*w+lift,.094,.022,.013,.004);
+        m.color('#ffe4b2').shine(2);m.ball(-.099*w,.299*h,.128*w+lift,.009,{seg:6,rings:4});m.shine(0);
+      }
+    }
+    if (bot.kind === 'kilt') {
+      m.setBone(B.HIPS);
+      const len = bot.len || .34, r = (len>.5?.30:.235)*w;
+      const edge = d=>r + (.225*w-r) * d / Math.max(.12,len-.2) + .005;
+      m.color(trim);
+      m.lathe([[edge(0),-len],[edge(.031),-len+.031],[edge(.045),-len+.045]],{seg:20,sz:.80});
+      m.color(shade(trim,.4));m.lathe([[edge(.058),-len+.058],[edge(.066),-len+.066]],{seg:20,sz:.8});
+      m.color(trim);m.lathe([[.194*w,-.013],[.182*w,.055]],{seg:16,sz:.83});
+    }
+    if (lo) return;
+    for (const sign of [1,-1]) {
+      if (top.kind==='long' && !S.coat) {
+        m.setBone(sign>0?B.FARM_L:B.FARM_R);
+        m.color(trim);m.lathe([[.053,-.209],[.056,-.181],[.057,-.171]],{seg:10});
+      }
+      if (S.team) {
+        m.setBone(sign>0?B.SHIN_L:B.SHIN_R);
+        m.color('#fff8e6');m.lathe([[.065,-.36*h],[.077,-.09*h],[.078,-.062*h,trim],[.074,-.048*h,trim]],{seg:10});
+      }
+      if (['dad','sneakers','boots'].includes(S.shoes?.kind)) {
+        m.setBone(sign>0?B.FOOT_L:B.FOOT_R);
+        m.color(S.team ? top.col : '#e8d8b9');
+        for (let i=0;i<3;i++) m.limb(-.046,.044-i*.009,.052+i*.027,.046,.044-i*.009,.052+i*.027,.006,.006,{seg:4,ends:false});
+      }
+    }
+  });
+}
+
 /* ---- 50_motty_bd_model.js ---- */
 /* ============================================================
    SUPER MOTTY-O — modelled characters (Dec 2026): a character can be a real modelled, skinned, textured mesh
@@ -18680,7 +18864,7 @@ const MottyVillain = {
 
 // tex caps the NPC atlas. Keep the Count at full animation rate during long chase shots.
 const MOTTY_MODELS = {
-  motty: { rig: 'human' }, brady: { rig: 'human', shrug: 0.8 }, livie: { rig: 'human' }, riley: { rig: 'human' }, tt: { rig: 'human' }, megan: { rig: 'human' }, chinka: { rig: 'human' },
+  motty: { rig: 'human', brimFill: 0.78 }, brady: { rig: 'human', shrug: 0.8 }, livie: { rig: 'human' }, riley: { rig: 'human' }, tt: { rig: 'human' }, megan: { rig: 'human' }, chinka: { rig: 'human' },
   erma: { rig: 'human' }, grabber: { rig: 'human', file: 'count', tex: 1024, fullRate: true },
   winston: { rig: 'quad' }, daisy: { rig: 'quad' }, henry: { rig: 'quad' },
   // the boys (armOut: raised arms angle a little outward, clear of a broad hat brim)
@@ -18955,6 +19139,7 @@ const MOTTY_MODEL = {
       this.rt[id] = mottyRetargetSetup(A, (MOTTY_MODELS[id] && MOTTY_MODELS[id].rig) || 'human', MOTTY_MODELS[id]);
       S.tMesh = Math.round(performance.now() - t0); S.step = 'image';
       return texP.then(T => {
+        T.brimFill = MOTTY_MODELS[id]?.brimFill || 0;
         A.geo.tex = T;
         if (BurnsGL.Q?.bump) A.closeGeo = this.refine(A.geo);
         S.step = 'ready'; S.ms = this.loadMs[id] = Math.round(performance.now() - t0);
@@ -20587,6 +20772,8 @@ class MottyTitleScene extends BurnsPlayScene {
     Input.hud = null; Input.camDrag = false; Input.setMode('ui');
     this.player.locked = true; this.player.animOverride = 'wave'; this.player.hidden = true;
     this.buildMenu(); MottyA2HS.start();
+    // The scene load already requested the title track through burns_hub.
+    if (!document.hidden) Sound.autoplay();
   }
   buildMenu() {
     const W = Game.cssW, H = Game.cssH, S = BurnsUI.safe(), portrait = H > W, st = Save.data.settings || {}, sv = BurnsSave.get();
@@ -20695,6 +20882,29 @@ class MottyTitleScene extends BurnsPlayScene {
     }
     const asp = Game.cssW / Game.cssH; c.fov = Math.max(0.62, 2 * Math.atan(Math.tan(0.62 / 2) * 1.6 / asp)); c.shift = 0; c.roll = 0;
   }
+  // Any tap unlocks audio. Keep this invitation clear of the menu and
+  // let normal PLAY / WORLDS taps go straight through on the first press.
+  drawMusicHint(ctx, W, H, S) {
+    const portrait = H > W, play = this.ui[0], w = 148;
+    const compact = !portrait && play && play.y - S.t < 45;
+    const h = compact ? 25 : 32;
+    const x = portrait ? (W - w) / 2 : W - S.r - w - 12;
+    let y = S.t + (compact ? 3 : 9);
+    if (portrait && this.artLaid && this.artFrame.y - S.t >= h + 8)
+      y = S.t + (this.artFrame.y - S.t - h) / 2;
+    if (play && y + h + 4 > play.y && play.x + play.w > x) return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(12,35,84,.91)';
+    burnsRR(ctx, x, y, w, h, 16); ctx.fill();
+    ctx.strokeStyle = '#ffe3a0'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.fillStyle = '#ffdc76';
+    const nx = x + 16, ny = y + h / 2 + 4;
+    ctx.beginPath(); ctx.ellipse(nx, ny, 4, 3, -.38, 0, TAU); ctx.fill();
+    ctx.fillRect(nx + 2, ny - 11, 2, 11);
+    ctx.fillRect(nx + 2, ny - 11, 7, 3);
+    BurnsUI.text(ctx, 'TAP FOR MUSIC', x + w / 2 + 9, y + h / 2, 13, '#fff7de', { ui: true, stroke: false });
+    ctx.restore();
+  }
   // a little snow falling over the picture (it is a still picture otherwise)
   drawSnow(ctx, W, H, k) {
     const f = this.snowF || (this.snowF = Array.from({ length: 46 }, () => [Math.random(), Math.random(), 0.4 + Math.random() * 0.8])), t = this.appT;
@@ -20790,7 +21000,11 @@ class MottyTitleScene extends BurnsPlayScene {
     ctx.restore();
     }
     BurnsUIKit.drawButtons(ctx, this.ui);
-    if (this.appMenu === 'main') MottyA2HS.draw(ctx);
+    if (this.appMenu === 'main') {
+      const invite = Sound.musicNeedsTap && this.appT > 0.35;
+      if (invite) this.drawMusicHint(ctx, W, H, S);
+      if (!invite || !MottyA2HS.top) MottyA2HS.draw(ctx);
+    }
     const ver = 'v' + MOTTY_VERSION + (typeof MOTTY_BUILD !== 'undefined' ? ' · ' + MOTTY_BUILD : '');
     if (this.artLaid && this.ui[0]) {
       // over the picture: on a small dark plate (under the button column, or just above PLAY in the bottom row)
@@ -23512,8 +23726,8 @@ const MottyMusic = (() => {
     tick:  ['................', '................', '....j.......j...']
   };
 
-  /* ---- the title: "Lights on the Lake" (F major, 96). Celesta, strings, choir, sleigh bells; its middle section
-     arranges "Deck the Halls". ---- */
+  /* ---- the title: "Lights on the Lake" (F major, 96). Celesta, strings, choir, sleigh bells; open with
+     "Deck the Halls" so even a short visit to the menu gets a carol. ---- */
   const DECK = { ch: 'F F C7,F C7,F Bb F Gm7,C7 F',
     m: 'C5:6 Bb4:2 A4:4 G4:4 | F4:4 G4:4 A4:4 F4:4 | G4:2 A4 Bb4 G4 A4:6 G4:2 | F4:4 E4:4 F4:8 | D5:4 C5:4 Bb4:4 A4:4 | A4:4 C5:4 F5:8 | G5:4 F5:4 E5:4 D5:4 | F5:12 .:4',
     c: 'A3:8 C4:8 | A3:8 C4:8 | Bb3:8 C4:8 | Bb3:8 A3:8 | F4:8 D4:8 | C4:8 A3:8 | Bb3:8 C4:8 | A3:16' };
@@ -23530,11 +23744,11 @@ const MottyMusic = (() => {
     drs: DRS, fills: [['k.......k...k.k.', '................', 'j.j.j.j.jjjjj.j.'], ['k.......k.......', '............s.s.', 'j.j.j.j.j.j.jjjj']],
     gh: ['j', 0.12], dbl: { i: 'glock', v: 0.03 },
     form: [
+      { s: 'D', li: 'celesta', lv: 0.15, c: 'bow', cv: 0.052, L: ['harp', 'pizz', 'felt'], D: 'bells' },
       { s: 'I', li: 'glock', lv: 0.1, L: ['pad', 'harp'], D: null },
       { s: 'A', L: ['pad', 'harp', 'bass'], D: 'tick' },
       { s: 'A', li: 'bow', lv: 0.1, mo: 12, c: 'celesta', cv: 0.06, co: 24, L: ['harp', 'bass', 'felt'], D: 'bells' },
       { s: 'D', li: 'glock', lv: 0.1, mo: 12, c: 'bow', cv: 0.06, co: 12, L: ['choir', 'walk'], D: 'jog' },
-      { s: 'D', li: 'celesta', mo: 12, L: ['pad', 'pizz', 'felt'], D: 'bells' },
       { s: 'A', li: 'choir', lv: 0.07, mo: 12, c: 'celesta', cv: 0.05, co: 24, L: ['bowpad', 'harp', 'bass'], D: 'soft' }
     ] });
   M.alias('burns_hub', 'mm_title');
@@ -63182,7 +63396,7 @@ MOTTY_W8.PET_IDS = ['cat', 'cub1', 'cub2'];
 BurnsRig.builders.w8cat = mottyTabby;
 
 /* ---------------- the people at each stop (our own; family names end in -O, these do not) ---------------- */
-MOTTY_W8.localSpec = function (id) {
+MOTTY_W8.baseLocalSpec = function (id) {
   const base = (seed, o) => Object.assign(BurnsRig.npcSpec('townsfolk', seed), { vest: null, coat: null, prop: null, prop2: null, goggles: false, beard: null, glasses: null, hat: null, acc: [], headK: MOTTY_HEAD_K }, o, { key: 'w8:' + id });
   switch (id) {
     case 'suda': return base(801, { face: 'mottyWomanSoft', skin: '#d8a878', skinSh: '#b8885a', hair: { style: 'bun', col: '#9a9aa0', hi: '#d8d8dc' }, glasses: 'clear', top: { kind: 'button', col: '#2a9a8a' }, bottom: { kind: 'pants', col: '#2a2a34' }, shoes: { kind: 'sneakers', col: '#f4f0e8', sole: '#d8d0c0' }, acc: ['w8Apron'], apronCol: '#f4ecd8', body: { h: 0.92, w: 1.0, fem: true } });
@@ -63204,7 +63418,43 @@ MOTTY_W8.localSpec = function (id) {
 };
 {
   const HB = BURNS_BONES;
-  BurnsRig.defineAcc('w8Apron', (m, A) => { const c = A.S.apronCol || '#f4ecd8', h = A.h, zb = A.torsoR(0.2 * h) * A.TZ; m.setBone(HB.CHEST); m.color(c).shine(0); m.roundBox(0, 0.22 * h, zb + 0.012, A.torsoR(0.25 * h) * 1.3, 0.34 * h, 0.02, 0.01); m.setBone(HB.HIPS); m.roundBox(0, -0.1, A.torsoR(0) * A.TZ * 0.9 + 0.02, 0.34, 0.36, 0.02, 0.01); });
+  BurnsRig.defineAcc('w8Apron', (m, A) => {
+    const { h, w, S } = A, cloth = S.apronCol || '#f4ecd8', edge = S.trim || '#986342';
+    const seg = A.seg(12, 7);
+    m.setBone(HB.CHEST);
+    m.color(cloth).shine(0);
+    m.surf(seg, 6, (u, v, p) => {
+      A.torsoPt((u-.5) * (1.25 + v*.67), (.39-v*.43)*h, .027, p);
+    }, { out: [0,0,0] });
+    for (const side of [-1,1]) {
+      const a = A.torsoPt(side*.51, .385*h, .027);
+      m.color(cloth);
+      m.limb(...a, side*.084, .484*h, .074, .014, .014, {seg:6});
+      m.color(edge).shine(2);
+      m.ball(...a, .016, {seg:7, rings:4});
+      m.shine(0);
+    }
+    // Overlap the bib and skirt at a separate waistband on the hip bone.
+    m.setBone(HB.HIPS);
+    function panel(col, width, start, end, lift) {
+      m.color(col);
+      m.surf(seg, 3, (u, t, p) => {
+        const th = (u-.5)*width, v = lerp(start, end, t);
+        p[0] = (.204 + v*.056) * w * Math.sin(th);
+        p[1] = .06 - v*.395;
+        p[2] = (.164 + v*.079) * w * Math.cos(th) + .022 + lift;
+      }, { out: [0,0,0] });
+    }
+    panel(cloth, 1.82, 0, 1, 0);
+    panel(edge, 1.82, .92, .97, .005);
+    m.color(edge);
+    m.lathe([[.207*w,.005],[.207*w,.062]], {seg:18,sz:.91});
+    panel(edge, 1.85, 0, .13, .005);
+    if (!A.lo) {
+      panel(shade(cloth,-.1), .92, .31, .68, .009);
+      panel(edge, .92, .31, .36, .012);
+    }
+  });
   BurnsRig.defineAcc('w8Flower', (m, A) => { m.setBone(HB.HEAD); const p = A.headPt(Math.PI / 2 + 0.3, 1.9, 0.04); m.color((A.S && A.S.flowerCol) || '#ff3a6a').shine(1); for (let i = 0; i < 5; i++) { const a = i / 5 * TAU; m.ellipsoid(p[0] + Math.sin(a) * 0.04, p[1] + Math.cos(a) * 0.04, p[2], 0.035, 0.035, 0.018, { seg: 6, rings: 4 }); } m.color('#ffd23a'); m.ball(p[0], p[1], p[2] + 0.01, 0.022, { seg: 5, rings: 3 }); m.shine(0); });
 }
 
@@ -63254,7 +63504,10 @@ BurnsBehaviors.register('w8cast', {
     const still = !!MOTTY_W8.STILL[D.pose];
     if (D.faceT) a.face(D.faceT[0], D.faceT[1], dt, 6);
     else if (!g.cine && a.def.lookAt !== false && !still && a.distP() < 5) a.face(g.player.x, g.player.z, dt, 3);
-    a.ch.play(a.bubbleText && a.bubbleT > 0 && !still && D.pose === 'idle' ? 'talk' : D.pose, D.k);
+    const rest = D.pose === 'idle' && !still;
+    const pose = rest && a.bubbleText && a.bubbleT > 0 ? 'talk'
+      : rest && a.def.spec?.restPose || D.pose;
+    a.ch.play(pose, D.k);
     if (D.pose === 'sleep' && Math.random() < dt * 0.6) g.fx.zzz(a.x, a.y + (a.model && a.model.quad ? 0.6 : 1.2), a.z);
     if (!a.def.fixedY) a.physics(dt);
   }
@@ -63843,6 +64096,222 @@ MOTTY_W8.afterCall = function (g, stop) {
   const nx = W.STOPS[W.STOPS.indexOf(stop) + 1];
   g.banner('RIDE ON', 'Back on the motorcycle: next stop ' + W.S[nx].name.charAt(0) + W.S[nx].name.slice(1).toLowerCase().replace(/ (\w)/g, (m, c) => ' ' + c.toUpperCase()) + '.', { col: W.S[stop].col, big: true, kind: 'done' });
 };
+
+/* ---- 60_motty_world8_ca_neighbours.js ---- */
+/* Portraits and wardrobe for the four stops. Each resident has the same
+   landmarks across the four expression rows used by the dialogue system. */
+{
+  const W = MOTTY_W8;
+  // brow, iris, eye scale, smile width, brow arch, distinguishing detail
+  const faces = {
+    suda:      ['#655148','green',1.02,11,1.4,'lines'],
+    kai:       ['#362116','brown',1.13,12,1.1,'freckles'],
+    wen:       ['#36271d','brown',.98,10,.5,'dimple'],
+    joseph:    ['#251511','brown',1.06,11,1.5,'beard'],
+    amara:     ['#241813','brown',1.16,13,2,'lashes'],
+    neema:     ['#261619','green',1.1,11,1.3,'lashes'],
+    valentina: ['#51281c','brown',1.16,13,1.8,'lashes'],
+    ernesto:   ['#816659','green',1.05,12,.8,'beard'],
+    mateo:     ['#401d14','brown',1.2,12,.8,'freckles'],
+    lucia:     ['#2d1710','brown',1.21,11,1.7,'lashes'],
+    tomas:     ['#622f18','green',1.16,13,1.2,'dimple'],
+    ingrid:    ['#95858a','blue',1.01,11,1.7,'lines'],
+    lars:      ['#966438','blue',1.05,11.5,.8,'beard'],
+    nils:      ['#b08235','blue',1.17,11,1,'freckles'],
+    herder:    ['#30201e','brown',1.08,12,1.7,'lines'],
+    nico:      ['#301612','brown',1.18,11,1.5,'dimple']
+  };
+  for (const [id,[brow,iris,size,width,arch,detail]] of Object.entries(faces)) {
+    BURNS_ATLAS.addFace('tour_'+id, (x,row,H) => {
+      const dot = (a,b,w,h,col) => {
+        x.fillStyle=col; x.beginPath(); x.ellipse(a,b,w,h,0,0,TAU); x.fill();
+      };
+      const arc = (a,b,c,d,e,f,col,w) => {
+        x.strokeStyle=col; x.lineWidth=w; x.beginPath(); x.moveTo(a,b);
+        x.quadraticCurveTo(c,d,e,f); x.stroke();
+      };
+      x.lineCap='round';
+      for (const s of [-1,1]) {
+        const cx=32+s*10, ex=32+s*17, lifted=s<0 && row===1;
+        const bloom=x.createRadialGradient(ex,37,0,ex,37,9);
+        bloom.addColorStop(0,'rgba(227,76,61,.32)'); bloom.addColorStop(1,'rgba(241,81,57,0)');
+        dot(ex,37,9,7,bloom);
+        dot(cx,26,7,7,'rgba(75,30,24,.09)');
+        if (row===2) arc(cx-5,28,cx,22,cx+5,28,'#351c24',2.4);
+        else H.eye(cx,27,iris,size);
+        if (detail==='lashes' && row!==2) {
+          for(let i=0;i<2;i++) arc(cx+5*s,24+i*2,cx+7*s,24+i*2,cx+(8+i)*s,21+i*2,brow,1.3);
+        }
+        const by=17-(lifted?2.2:0);
+        arc(cx-5*s,by+(row===2?2:0),cx-1*s,by-arch*2,cx+6*s,by+.7,brow,detail==='lashes'?2.1:2.85);
+        if (detail==='freckles') for (let i=0;i<4;i++)
+          dot(cx+s*(2+i*2.6),35+Math.sin(i*4)*1.6,.75,.8,'rgba(104,42,16,.52)');
+        if (detail==='lines') {
+          arc(cx+6*s,30,cx+8*s,32,cx+10*s,31,'rgba(82,33,19,.32)',.92);
+          arc(cx+2*s,41,cx+5*s,43,cx+4*s,46,'rgba(82,33,19,.24)',.96);
+        }
+        if (detail==='dimple' || row===3) arc(cx+2*s,43,cx+4*s,44,cx+3*s,46,'#994635',.95);
+      }
+      // A painted lip shadow and a small flash of tongue under the teeth.
+      dot(32,49,8,2.2,'rgba(134,46,39,.19)');
+      const w=width+(row===3?1:0), lift=row===1?3:0;
+      x.fillStyle='#591b22'; x.beginPath(); x.moveTo(32-w,42);
+      x.quadraticCurveTo(32,45,32+w,42); x.bezierCurveTo(38,53+lift,26,53+lift,32-w,42);
+      x.fill(); x.save(); x.clip(); dot(32,52+lift*.6,7,4,'#f57472');
+      dot(32,41,w-1,5,'#fff7ea'); x.restore();
+      if (detail==='beard') for (const s of [-1,1])
+        arc(32+2*s,40,32+6*s,39,32+11*s,41,brow,1.85);
+    });
+  }
+  // These weave and embroidery overlays leave the base garment colour intact.
+  BURNS_ATLAS.addPattern('tourLinen', x => {
+    for (let i=0;i<128;i+=4) {
+      x.fillStyle='rgba(90,45,32,.085)';x.fillRect(i,0,1,128);
+      x.fillStyle='rgba(255,250,228,.14)';x.fillRect(0,i,128,1);
+    }
+    x.fillStyle='rgba(53,32,39,.09)';
+    for(let i=0;i<128;i+=32) x.fillRect(i,0,8,128);
+  });
+  BURNS_ATLAS.addPattern('tourStitch', x => {
+    for(let y=8;y<128;y+=32) {
+      x.fillStyle='rgba(77,22,39,.28)'; x.fillRect(0,y+9,128,6);
+      x.fillStyle='rgba(255,218,108,.86)'; x.fillRect(0,y+11,128,2);
+      for(let i=8;i<128;i+=16) {
+        x.save(); x.translate(i,y); x.rotate(Math.PI/4);
+        x.fillStyle='#ffe1a1'; x.fillRect(-4,-4,8,8); x.fillStyle='#933740'; x.fillRect(-2,-2,4,4); x.restore();
+      }
+    }
+  });
+  // Blend back to each resident's own stance between scripted gestures.
+  // Keep the feet planted and let the dialogue system drive the face.
+  const A = BURNS_ANIMS, B = BURNS_BONES;
+  const stances = {
+    suda:'w8Welcome', kai:'w8Ready', wen:'w8Listen', joseph:'w8Guide',
+    amara:'w8Welcome', neema:'w8Listen', valentina:'w8Poise', ernesto:'w8Guide',
+    mateo:'w8Ready', lucia:'w8Poise', tomas:'w8Listen', ingrid:'w8Welcome',
+    lars:'w8Warm', nils:'w8Ready', herder:'w8Guide'
+  };
+  const set = (P,b,x,y=0,z=0) => {
+    P.r[b*3]=x; P.r[b*3+1]=y; P.r[b*3+2]=z;
+  };
+  A.w8Guide = (P,t) => {
+    A.idle(P,t);
+    const s = Math.sin(t*.97), offer = BurnsM.smoothstep(.05,.88,s);
+    set(P,B.CHEST,.03,.10+.09*s,-.025);
+    set(P,B.HEAD,-.05+.06*offer,-.11,.045);
+    set(P,B.UARM_R,-.12-.28*offer,-.16,-.22-.38*offer);
+    set(P,B.FARM_R,-.62-.47*offer);
+    set(P,B.FARM_L,-.32);
+  };
+  A.w8Welcome = (P,t) => {
+    A.idle(P,t);
+    const s = Math.sin(t*1.65), wave = BurnsM.smoothstep(.44,.94,Math.cos(.81*t));
+    set(P,B.HEAD,.02+.045*s,-.08,.08+.04*s);
+    set(P,B.UARM_L,-.17-.31*wave,.08,.28+wave*(1.42+.12*Math.sin(t*8)));
+    set(P,B.FARM_L,-.47-.94*wave,0,.55*wave);
+    set(P,B.FARM_R,-.34-.08*s);
+  };
+  A.w8Listen = (P,t) => {
+    A.idle(P,t);
+    const s = Math.sin(t*1.2);
+    set(P,B.CHEST,.06,-.17,.025*s);
+    set(P,B.HEAD,.01+.08*Math.max(0,s),.18+.08*s,-.1);
+    set(P,B.UARM_L,-.14,-.26,.23);
+    set(P,B.FARM_L,-.83-.1*s,0,-.54);
+    set(P,B.FARM_R,-.44);
+  };
+  A.w8Poise = (P,t) => {
+    A.idle(P,t);
+    const s = Math.sin(t*1.65);
+    set(P,B.CHEST,-.025,.15+.09*s,.055*s);
+    set(P,B.HEAD,-.06,-.13,-.11-.05*s);
+    set(P,B.UARM_R,.04,.1,-.76);
+    set(P,B.FARM_R,-.73,.19,1.42);
+    set(P,B.UARM_L,-.18-.14*s,0,.32+.1*s);
+    set(P,B.FARM_L,-.39);
+  };
+  A.w8Ready = (P,t) => {
+    A.idle(P,t);
+    const s = Math.sin(t*3.1);
+    set(P,B.CHEST,.09,-.08*s,-.04);
+    set(P,B.HEAD,-.1,.09*s,.04);
+    set(P,B.UARM_L,.04+.09*s,0,.33);
+    set(P,B.UARM_R,-.16-.09*s,0,-.26);
+    set(P,B.FARM_L,-.81-.09*s);
+    set(P,B.FARM_R,-.76+.1*s);
+  };
+  A.w8Warm = (P,t) => {
+    A.idle(P,t);
+    const rub = .07*Math.sin(t*8);
+    set(P,B.CHEST,.08,.15);
+    set(P,B.HEAD,.04+.09*Math.sin(t*1.4),-.16,.04);
+    set(P,B.UARM_L,-.31,-.32,.14);
+    set(P,B.UARM_R,-.31,.32,-.14);
+    set(P,B.FARM_L,-1.42+rub,0,-.75);
+    set(P,B.FARM_R,-1.42-rub,0,.75);
+  };
+  const trim = ['#956034','#286474','#b88a41','#674125','#ffc659','#d54d3c','#ffbd58','#fbce63',
+    '#ffc64c','#136a4e','#fff0c3','#b8664a','#8e4221','#ffc34c','#d97533'];
+  W.localSpec = function(id) {
+    const s=W.baseLocalSpec(id);
+    s.restPose=stances[id];
+    s.face='tour_'+id; s.trim=trim[W.LOCALS.indexOf(id)];
+    if (s.top.kind==='button') s.top.pattern='tourLinen';
+    if (s.bottom.kind==='kilt') s.bottom.pattern='tourStitch';
+    if (s.beard) s.beard.lumps=.004;
+    switch(id) {
+      case 'kai':
+        s.hair.style='messy'; s.top.pattern='mottyPinstripe'; s.acc.push('bandana','watch'); break;
+      case 'wen': s.hair.style='slick'; s.acc.push('watch'); break;
+      case 'suda': s.part=-1; s.apronCol='#f4e7cc'; break;
+      case 'joseph': s.hat.col='#e2b86c'; s.bottom.belt='#6d4328'; s.acc.push('watch'); break;
+      case 'valentina': s.acc.push('mottyHoops','mottyPendant','mottyBangle'); s.top.pattern='tourLinen'; break;
+      case 'amara': s.top.pattern='tourStitch'; s.bottom.pattern='tourLinen'; s.acc.push('mottyHoops'); break;
+      case 'neema': s.hair.style='bob'; s.acc.push('mottyHoops'); s.top.pattern='tourLinen'; break;
+      case 'mateo': case 'lucia': case 'tomas':
+        s.top.print='tourNumber'+(id==='mateo'?9:id==='lucia'?10:7);
+        if (id==='tomas') s.hair.style='curly';
+        if (id==='mateo') s.part=-1;
+        break;
+      case 'ingrid': s.bottom.pattern='tourLinen'; s.top.pattern='mottyKnitBands'; break;
+      case 'lars': case 'herder': case 'nils':
+        s.top.pattern='mottyKnitBands'; s.acc.push('w8Scarf');
+        s.scarfCol=id==='lars'?'#a0362b':id==='herder'?'#ce8823':'#267657'; break;
+    }
+    return s;
+  };
+  for (const n of [1,7,9,10]) BURNS_ATLAS.addPattern('tourNumber'+n, x=>{
+    x.textAlign='center'; x.textBaseline='middle'; x.font='900 96px sans-serif';
+    x.lineWidth=10; x.strokeStyle='#203956'; x.strokeText(''+n,64,69,112);
+    x.fillStyle='#fffbdb'; x.fillText(''+n,64,69,112);
+  });
+  // A different pair of instanced looks for each stop. Keep pose sharing
+  // and distance culling rather than adding extra actors to the simulation.
+  const looks = [
+    ['#da6350','#713345','#c38b62','bob','wen','tourLinen'],
+    ['#124f68','#214458','#dbab82','short','kai','tourStitch'],
+    ['#98865c','#533529','#75452e','buzz','joseph','tourLinen'],
+    ['#df6b22','#3c607f','#603922','curly','amara','tourStitch'],
+    ['#247d73','#243767','#b77b55','swoop','mateo','tourLinen'],
+    ['#964975','#e8ad52','#d89a67','bob','valentina','mottyFlowersBlue'],
+    ['#3b6181','#333044','#e3b695','bun','ingrid','mottyKnitBands'],
+    ['#8d3536','#262841','#f4c591','short','lars','mottyKnitBands']
+  ];
+  BurnsRig.defineType('tourVisitor',{spec(s,r,o){
+    const i=s.seed, [shirt,bottom,skin,style,face,pattern]=looks[i], fem=[0,3,5,6].includes(i);
+    const winter=i>=6;
+    s.neighbour=true; s.face='tour_'+face; s.skin=skin; s.skinSh=shade(skin,-.15);
+    s.headK=1.16; s.body={h:.92+(i%3)*.055,w:1.01,fem};
+    s.hair={style,col:winter?'#844f31':'#331f21',hi:winter?'#be8250':'#664439'};
+    s.top={kind:winter?'long':i%2?'tee':'button',col:shirt,pattern};
+    s.bottom={kind:i===3||i===5?'kilt':i===2?'shorts':'pants',col:bottom,len:.57};
+    s.shoes={kind:winter?'boots':'sneakers',col:winter?'#573429':'#f4e4d0'};
+    if (winter) { s.hat={kind:'w8Knit',col:shirt,col2:'#ffe2b8'};s.acc.push('w8Scarf');s.scarfCol=i===6?'#cf462b':'#e8aa42'; }
+    if (i===2) { s.hat={kind:'w8SunHat',col:'#d3b477'}; s.acc.push('mottyBinoculars'); }
+    if (i===5) s.acc.push('w8Flower');
+  }});
+  W.visitorLooks=looks.map((_,i)=>['tourVisitor',i]);
+}
 
 /* ---- 60_motty_world8_d_kit.js ---- */
 /* ============================================================
@@ -65647,7 +66116,7 @@ MOTTY_W8.addFootball = function (api, g) {
   const on = gg => gg.missions.state('latam') === 'active' && !W.done(gg, 'football');
   // Nico, Mateo's little cousin: he keeps goal (only in this game; nowhere in free roam)
   { const base = Object.assign(BurnsRig.npcSpec('townsfolk', 822), { vest: null, coat: null, prop: null, prop2: null, goggles: false, beard: null, glasses: null, hat: null, acc: [], headK: 1.1 },
-      { face: 'mottyKid', skin: '#c08a5e', skinSh: shade('#c08a5e', -0.15), hair: { style: 'short', col: '#1a1210', hi: '#3a2a20' }, top: { kind: 'tee', col: '#ff8a1a' }, bottom: { kind: 'shorts', col: '#2a2a34' }, shoes: { kind: 'sneakers', col: '#ffffff', sole: '#e8e8e8' }, body: { h: 0.6, w: 0.92 }, key: 'w8:nico' });
+      { face: 'tour_nico', trim: '#202a45', skin: '#c08a5e', skinSh: shade('#c08a5e', -0.15), hair: { style: 'short', col: '#1a1210', hi: '#3a2a20' }, top: { kind: 'tee', col: '#ff8a1a', print: 'tourNumber1' }, bottom: { kind: 'shorts', col: '#2a2a34' }, shoes: { kind: 'sneakers', col: '#ffffff', sole: '#e8e8e8' }, body: { h: 0.6, w: 0.92 }, key: 'w8:nico' });
     api.npc({ id: 'w8_nico', name: 'NICO', spec: base, x: cx + 28.4, z: -150, yaw: 0, anim: 'idle', behavior: 'mottyKitBHold', chatter: false, noTalk: true, lookAt: false, marker: () => null, always: true });
     api.update(gg => { const a = gg.actor('w8_nico'); if (a && !(gg.mottyKit && gg.mottyKit.id === 'w8_football')) { a.hidden = true; a.z = -150; } }); }
   return MottyFootballKit.add(api, {
@@ -70646,8 +71115,12 @@ BurnsWorlds.register({
     W.buildSide(api, g);
     W.buildGala(api); W.buildGalaKits(api);
     // a few background people at the market, the fiesta and the village (the engine's cheapest crowd)
-    api.extras([['townsfolk', 21], ['townsfolk', 37], ['townsfolk', 52]]);
-    W.EXTRAS.forEach(([st, x, z, yaw, anim], i) => api.extra(W.S[st].cx + x, z, { yaw, anim, look: i % 3, phase: (i % 3) / 3 }));
+    api.extras(W.visitorLooks);
+    const resting = ['w8Listen','w8Ready','w8Guide','w8Welcome','w8Guide','w8Poise','w8Listen','w8Warm'];
+    W.EXTRAS.forEach(([st, x, z, yaw, anim], i) => {
+      const look = 2 * W.STOPS.indexOf(st) + i % 2;
+      api.extra(W.S[st].cx + x, z, { yaw, anim: anim === 'idle' ? resting[look] : anim, look, phase: (i % 3) / 3 });
+    });
     // checkpoints: every stop's arrival
     api.checkpoint('w8depart', W.depart.x - 11.5, W.depart.z - 7.4, { name: 'The River', yaw: Math.PI });
     for (const st of W.STOPS) { const S = W.S[st]; api.checkpoint('w8' + st, S.cx + S.arrive[0] + 1.6, S.arrive[1] - 1.0, { name: S.name.charAt(0) + S.name.slice(1).toLowerCase().replace(/ (\w)/g, (m, c) => ' ' + c.toUpperCase()), yaw: Math.PI }); }
