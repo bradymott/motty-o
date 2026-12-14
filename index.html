@@ -20,7 +20,7 @@
 <script>
 // offline support: cache the game after the first visit (needs https or localhost)
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {}); });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }).catch(() => {}); });
 }
 </script>
 <style>
@@ -3898,22 +3898,22 @@ const BurnsUIKit = {
     ctx.restore();
     if (b._press > 0) b._press -= 0.016;
   },
-  // the look record's flat HUD (BurnsLook hud.flat): the same button, matte pastel with a clean white outline
   drawFlatButton(ctx, b, focused) {
-    const pressed = b._press > 0, y = b.y + (pressed ? 2 : 0), rr = Math.min(16, b.h / 2);
-    const fill = b.primary ? '#f0766a' : b.disabled ? '#8a90a2' : '#6a8ad8';
-    BurnsLook.uiShape(ctx, () => burnsRR(ctx, b.x, y, b.w, b.h, rr), fill, { drop: pressed ? 1 : 4, outline: focused ? '#ffd84a' : 'rgba(255,255,255,0.95)', lw: focused ? 3 : 2.5 });
-    ctx.save();
-    ctx.font = `${b.size || Math.min(16, b.h * 0.36)}px ${FONT_DISPLAY}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(46,34,86,0.45)'; ctx.strokeText(b.label, b.x + b.w / 2, y + b.h / 2 + 1);
-    ctx.fillStyle = b.disabled ? 'rgba(255,255,255,0.7)' : '#ffffff'; ctx.fillText(b.label, b.x + b.w / 2, y + b.h / 2 + 1);
-    ctx.restore();
+    MottyEnamel.menu(ctx,b,focused);
     if (b._press > 0) b._press -= 0.016;
   },
   drawButtons(ctx, list) { list.forEach((b, i) => this.drawButton(ctx, b, list.focus === i && !Input.usingTouch)); },
   hitButtons(list) {
     if (!list || !list.length) return null;
-    for (const t of Input.taps) for (const b of list) if (!b.disabled && t.x >= b.x - 6 && t.x <= b.x + b.w + 6 && t.y >= b.y - 6 && t.y <= b.y + b.h + 6) { b._press = 0.12; return b; }
+    for (const t of Input.taps) {
+      let best, distance = Infinity;
+      for (const b of list) {
+        const dx = Math.max(0, b.x-t.x, t.x-b.x-b.w), dy = Math.max(0, b.y-t.y, t.y-b.y-b.h);
+        if (dx > 6 || dy > 6 || dx*dx + dy*dy >= distance) continue;
+        best = b; distance = dx*dx + dy*dy;
+      }
+      if (best && !best.disabled) { best._press = .12; return best; }
+    }
     const k = Input.uiKey;
     if (k) {
       if (list.focus === undefined) list.focus = 0;
@@ -4679,12 +4679,13 @@ void main(){ vW = aPos; vN = aNrm; vP = (aPos.xz - uPaintXf.xy) * uPaintXf.zw; g
 varying vec3 vW; varying vec3 vN; varying vec2 vP;
 uniform sampler2D uPaint, uDet;
 uniform vec4 uDetK;
-uniform vec3 uGround; uniform float uWinter, uWater; uniform sampler2D uSurface;
+uniform vec3 uGround; uniform float uWinter, uWater, uPlanksOn; uniform vec4 uPlanks[3]; uniform sampler2D uSurface;
 ${BURNS_GLSL_LIGHT}
 void main(){
   vec3 n = normalize(vN);
   vec4 p = texture2D(uPaint, vP);
   vec3 alb = uGround * (1.0 - p.a) + p.rgb;
+  vec3 paint = alb;
   float dist = length(vW - uCam);
   float fade = clamp(1.5 - dist / 55.0, 0.0, 1.0);
   // Use the original paint for material boundaries so cast shadows and markings survive.
@@ -4715,12 +4716,24 @@ void main(){
   alb *= 1.0 - (step(0.988, g1.b) * 0.4 + (g1.b - 0.5) * 0.06) * near * uDetK.y * 3.0;
   float relief = 0.0;
   if (uWinter < 0.5 && uDetK.y == 0.0) {
-    vec3 tile = texture2D(uSurface, vW.xz * 0.25 + 0.048 * d1.gg).rgb - 0.5;
+    // The green channel already holds staggered oak planks. Only warp the
+    // outdoor UVs. Both materials use the same filtered texture fetch.
+    float wood = 0.0;
+    if (uPlanksOn > 0.5) {
+      for (int i=0; i<3; i++) {
+        vec2 q = min(vW.xz-uPlanks[i].xy, uPlanks[i].zw-vW.xz);
+        wood = max(wood, smoothstep(0.0,0.07,min(q.x,q.y)));
+      }
+      wood *= smoothstep(0.07,0.16,paint.r-paint.b);
+    }
+    vec2 st = mix(vW.xz * 0.25 + 0.035 * d1.gg, vW.xz * vec2(.15625,.125), wood);
+    vec3 tile = texture2D(uSurface, st).rgb - 0.5;
     float meadow = clamp(0.42 * d3.g + 0.38 * d1.g + 0.2 * m2.g, 0.0, 1.0);
-    vec3 turf = mix(vec3(0.55,0.71,0.93), vec3(1.045,0.985,0.83), smoothstep(0.21,0.8,meadow));
-    alb *= mix(vec3(1.0), turf, grass);
+    vec3 turf = mix(vec3(0.64,0.77,0.96), vec3(1.015,0.965,0.81), smoothstep(0.14,0.86,meadow));
+    // Wider uninterrupted patches, finer highlights on individual blades.
+    alb = mix(alb, (mix(alb,paint,.45) * turf), grass);
     float grit = tile.b * 0.19 + (d1.g - 0.5) * 0.15;
-    relief = mix(grit, tile.r * 0.72 + (d1.g - 0.5) * 0.19, grass) * (1.0 - lake);
+    relief = mix(grit, tile.r * 0.77 + (d1.g - 0.5) * 0.09, grass) * (1.0 - lake);
     alb *= 1.0 + relief * fade;
     alb += vec3(0.07,0.045,0.012) * grass * smoothstep(0.11,0.37,tile.r) * fade;
     // Break up broad dirt and asphalt with compacted streaks and flecks.
@@ -4729,6 +4742,11 @@ void main(){
     float stone = smoothstep(.186,.32,tile.b) - .47*smoothstep(.16,.3,-tile.b);
     alb *= 1.0 + dry * (warm * (d3.g - 0.5)*.24 + stone*.097*near);
     alb += vec3(.032,.026,.014) * grass * smoothstep(.68,.88,meadow) * fade;
+    if (uPlanksOn > 0.5) {
+      float grain = tile.g * .65;
+      relief = mix(relief,grain*.55,wood);
+      alb = mix(alb, mix(paint,alb,.2) * (1.0 + grain*fade), wood);
+    }
     if (uWater > 0.5) {
       vec2 uv = vW.xz * vec2(0.038,0.24);
       float wave = texture2D(uDet, uv + vec2(0.022,-0.045) * uTime + 0.04 * d1.gg).g;
@@ -4737,7 +4755,14 @@ void main(){
       float facing = clamp(dot(eye,n),0.0,1.0);
       float view = (1.0-facing)*(1.0-facing);
       vec3 water = alb*vec3(.59,.87,1.03) + vec3(.08,.14,.15)*wave;
-      water = mix(water,uFogC,view*.42) + crest*(.13+.22*view);
+      // The sunset and its glints move with the viewing angle and the
+      // crests. Reuse the ripple noise for the reflection normal.
+      vec3 refl = reflect(-eye,normalize(n + vec3((d1.g-.5)*.12,0.,(wave-.5)*.26)));
+      float spec = max(0.,dot(refl,uKeyD));
+      spec *= spec; spec *= spec; spec *= spec;
+      vec3 sky = mix(uFogC,uSky,smoothstep(.04,.72,refl.y));
+      water = mix(water,sky,.06+view*.51) + crest*(.10+.20*view);
+      water += min(vec3(.55),uKeyC*.38)*spec*spec*(.14+crest*1.8);
       alb = mix(alb,water,lake);
       relief += wave * lake * 0.56;
     }
@@ -5569,6 +5594,8 @@ class BurnsRenderer {
     gl.uniform4f(u.uDetK, G.crackScale, G.crackK, G.mottleScale, G.mottleK);
     gl.uniform3fv(u.uGround, G.base);
     gl.uniform1f(u.uWinter, G.winter ? 1 : 0);
+    gl.uniform1f(u.uPlanksOn, G.hasPlanks ? 1 : 0);
+    if (G.hasPlanks) gl.uniform4fv(u.uPlanks, G.planks);
     gl.uniform1f(u.uWater, world && world.def.ground && world.def.ground.ripples ? 1 : 0);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(G.paintT)); gl.uniform1i(u.uPaint, 2);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(G.detT)); gl.uniform1i(u.uDet, 3);
@@ -7817,7 +7844,20 @@ const BURNS_ATLAS = {
       case 'present': x.fillStyle = '#ff4a5a'; x.beginPath(); x.rect(-42, -18, 84, 62); outline(); x.fill(); x.fillStyle = '#ff6a7a'; x.beginPath(); x.rect(-48, -32, 96, 20); outline(); x.fill(); x.fillStyle = '#ffd84a'; x.fillRect(-8, -32, 16, 76); x.beginPath(); x.ellipse(-16, -40, 16, 10, 0.5, 0, TAU); x.ellipse(16, -40, 16, 10, -0.5, 0, TAU); x.fill(); break;
       case 'bone': x.save(); x.rotate(-0.5); x.fillStyle = '#fbf2dc'; x.beginPath(); x.rect(-30, -10, 60, 20); for (const sx of [-1, 1]) { x.moveTo(sx * 34 + 13, -12); x.arc(sx * 34, -12, 13, 0, TAU); x.moveTo(sx * 34 + 13, 12); x.arc(sx * 34, 12, 13, 0, TAU); } outline(); x.fill(); x.restore(); break;
       case 'paw': x.fillStyle = '#8a5a3a'; x.beginPath(); x.ellipse(0, 16, 26, 22, 0, 0, TAU); outline(); x.fill(); for (const [px, py] of [[-30, -10], [-12, -30], [12, -30], [30, -10]]) { x.beginPath(); x.ellipse(px, py, 11, 13, 0, 0, TAU); outline(); x.fill(); } break;
-      case 'boot': x.fillStyle = '#ff5a3a'; x.beginPath(); x.moveTo(-20, -46); x.lineTo(16, -46); x.lineTo(16, 10); x.quadraticCurveTo(46, 14, 46, 34); x.lineTo(46, 44); x.lineTo(-20, 44); x.closePath(); outline(); x.fill(); x.fillStyle = '#ffffff'; x.fillRect(-24, -50, 44, 16); break;
+      case 'boot': {
+        // A running winter boot, baked once into the existing icon atlas.
+        x.rotate(-0.2);
+        const ink = (d, fill) => {
+          const p=new Path2D(d); x.strokeStyle='#301e3b'; x.lineWidth=6; x.stroke(p);
+          x.fillStyle=fill; x.fill(p);
+        };
+        ink('M-27 -34 L9 -34 Q8 2 32 7 Q47 11 45 33 L-37 33 Q-39 15 -30 3Z','#fa4535');
+        ink('M-36 -45 Q-12 -51 15 -43 L13 -26 Q-11 -30 -34 -24Z','#fff4cd');
+        ink('M-40 27 Q8 33 47 25 L45 39 Q39 47 -40 40Z','#ffe799');
+        x.strokeStyle='#fff5bd'; x.lineWidth=7; x.beginPath();
+        x.moveTo(-7,-10); x.lineTo(10,-15); x.moveTo(-3,4); x.lineTo(16,-2); x.stroke();
+        break;
+      }
       case 'drop': x.fillStyle = '#5ad0ff'; x.beginPath(); x.moveTo(0, -48); x.quadraticCurveTo(38, 6, 30, 22); x.arc(0, 18, 31, 0.1, Math.PI - 0.1); x.quadraticCurveTo(-38, 6, 0, -48); outline(); x.fill(); x.fillStyle = '#e0f6ff'; x.beginPath(); x.ellipse(-12, 14, 6, 10, 0.3, 0, TAU); x.fill(); break;
       case 'ticket': x.fillStyle = '#ffd84a'; x.fillRect(-52, -30, 104, 60); x.strokeStyle = '#a06a10'; x.lineWidth = 4; x.setLineDash([6, 5]); x.strokeRect(-44, -22, 88, 44); x.setLineDash([]); x.fillStyle = '#a0400a'; x.font = `20px ${FONT_DISPLAY}`; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('ADMIT 1', 0, -4); x.font = `11px ${FONT_DISPLAY}`; x.fillText('★ BURN ★', 0, 14); break;
       case 'map': x.fillStyle = '#e8d8b0'; x.beginPath(); x.moveTo(-48, -36); x.lineTo(-16, -44); x.lineTo(16, -36); x.lineTo(48, -44); x.lineTo(48, 36); x.lineTo(16, 44); x.lineTo(-16, 36); x.lineTo(-48, 44); x.closePath(); outline(); x.fill(); x.strokeStyle = '#ff4fd8'; x.lineWidth = 4; x.beginPath(); x.arc(0, 8, 26, Math.PI * 1.15, Math.PI * 1.85); x.stroke(); x.beginPath(); x.arc(0, 8, 16, Math.PI * 1.15, Math.PI * 1.85); x.stroke(); x.fillStyle = '#c83a2a'; x.beginPath(); x.arc(0, 8, 5, 0, TAU); x.fill(); break;
@@ -11214,8 +11254,10 @@ class BurnsWorld {
     const N = (x, z) => { const e = 0.5, hx = H(x + e, z) - H(x - e, z), hz = H(x, z + e) - H(x, z - e); const l = Math.hypot(hx, 2 * e, hz); return [-hx / l, 2 * e / l, -hz / l]; };
     // the grid in tiles of up to 24 x 24 cells, each with its bounds: the renderer leaves the tiles outside the view out
     // (a big map's ground is tens of thousands of triangles, most of them behind or beside the camera)
-    const TN = 24;
-    for (let r0 = 0; r0 < nz; r0 += TN) for (let c0 = 0; c0 < nx; c0 += TN) {
+    const TN = 24, flat = !this.heightFn;
+    // The shader interpolates position, normal and paint UV only. A flat
+    // plane needs no height samples, tile buffers or separate draw calls.
+    for (let r0 = 0; !flat && r0 < nz; r0 += TN) for (let c0 = 0; c0 < nx; c0 += TN) {
       const r1 = Math.min(nz, r0 + TN), c1 = Math.min(nx, c0 + TN), rows = r1 - r0 + 1, cols = c1 - c0 + 1;
       const buf = new ArrayBuffer(rows * cols * 16), f = new Float32Array(buf), i8 = new Int8Array(buf);
       let y0 = 1e9, y1 = -1e9;
@@ -11234,9 +11276,18 @@ class BurnsWorld {
     const pv = (v, x, z) => { f[v * 4] = x; f[v * 4 + 1] = -0.02; f[v * 4 + 2] = z; i8[v * 16 + 13] = 127; };
     for (let k = 0; k < 4; k++) { pv(k, sk[k][0], sk[k][1]); pv(4 + k, out[k][0], out[k][1]); }
     const idx = []; for (let k = 0; k < 4; k++) { const a = k, b = (k + 1) % 4, c = 4 + k, d = 4 + (k + 1) % 4; idx.push(a, b, c, b, d, c); }
+    if (flat) {
+      // Share the skirt's inner edge to close the surface at exactly y=0.
+      for (let k=0; k<4; k++) f[k*4+1]=0;
+      idx.push(0,3,1, 1,3,2);
+    }
     geos.push({ data: buf, idx: new Uint16Array(idx), count: idx.length, gen: -1 });
     const pf = this.paintXf;
+    // Rooms are existing world coordinates. No per-frame search or material map.
+    const planks = new Float32Array(12);
+    if (g.planks) g.planks.forEach(({x0,z0,x1,z1},i) => planks.set([x0,z0,x1,z1],i*4));
     this.ground = {
+      planks, hasPlanks: !!g.planks,
       geos, px0: pf.x0, pz0: pf.z0, pw: pf.w, pd: pf.d,
       winter: !!g.winter, base: burnsRGBf(g.base || '#c9a27e'), crackScale: g.crackScale || 0.16, crackK: g.crack === undefined ? 0.28 : g.crack,
       mottleScale: g.mottleScale || 0.012, mottleK: g.mottle === undefined ? 0.35 : g.mottle
@@ -14367,6 +14418,8 @@ const BurnsUI = {
     if (g.def.drawUnder) g.def.drawUnder(g, ctx, fdt);
     // a soft warm edge when hearts run low (never scary)
     if (p.hydration <= 1 && !p.dead) { const a = 0.14 + Math.sin(g.time * 3) * 0.05; const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.9); v.addColorStop(0, 'rgba(255,40,40,0)'); v.addColorStop(1, `rgba(200,20,20,${a})`); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H); }
+    // Screen-space reservations live for one frame. They never affect hit testing.
+    (g.labelRects || (g.labelRects=[])).length=0;
     this.drawWorldLabels(ctx, g);
     const cine = !!g.cine;
     if (!cine && g.state === 'play' && !window.__burnsHideHUD) { this.drawHUD(ctx, g, S); if (g.def.drawHUD) g.def.drawHUD(ctx, g, W, H, S); }
@@ -14427,6 +14480,7 @@ const BurnsUI = {
           else if (r[0] > W / 2) bx = Math.max(6, r[0] - w - 4); else bx = Math.min(W - w - 6, r[2] + 4);
         }
       }
+      g.labelRects.push([bx,by,bx+w,by+h]);
       ctx.fillStyle = (st && st.bg) || col || 'rgba(255,255,255,0.95)'; burnsRR(ctx, bx, by, w, h, 10 * sc); ctx.fill();
       if (st && st.border) { ctx.strokeStyle = st.border; ctx.lineWidth = 2; burnsRR(ctx, bx + 1, by + 1, w - 2, h - 2, 9 * sc); ctx.stroke(); }
       ctx.beginPath(); ctx.moveTo(clamp(o.x, bx + 10, bx + w - 10) - 6 * sc, by + h - 1); ctx.lineTo(clamp(o.x, bx + 10, bx + w - 10) + 6 * sc, by + h - 1); ctx.lineTo(o.x, Math.min(by + h + 10 * sc, o.y - 2)); ctx.closePath(); ctx.fill();
@@ -14451,13 +14505,6 @@ const BurnsUI = {
       ctx.save(); ctx.font = `${Math.min(18, W / 28)}px ${FONT_DISPLAY}`; const tw = Math.min(W - 40, ctx.measureText(g.bossLine.text).width + 30); ctx.restore();
       this.pill(ctx, W / 2 - tw / 2, y - 14, tw, 28, 'rgba(40,6,40,0.7)', 'rgba(255,79,216,0.6)');
       this.text(ctx, g.bossLine.text, W / 2, y, Math.min(18, W / 28), '#ffd0f4', { glow: '#ff4fd8' });
-    }
-    // nearby pickup labels
-    for (const P of g.pickups.items) {
-      // only label what Brady can actually collect right now (mission-gated pickups wait for their mission)
-      if (P.taken || !P.label || (P.hidden && !g.revealOn()) || (P.gate && g.missions.state(P.mission) !== 'active')) continue;
-      const d = Math.hypot(P.x - p.x, P.z - p.z); if (d > 9) continue;
-      if (R.project(P.x, P.y0 + 0.75, P.z, W, H, o)) this.text(ctx, P.label, o.x, o.y, 13, '#ffffff', { glow: '#2a4aa8' });
     }
     // 'pitch' projectiles carry their word ('NYAH!') written on the bubble
     for (const q of g.proj.list) {
@@ -14510,7 +14557,9 @@ const BurnsUI = {
     for (let i = 0; i < p.maxHydration; i++) this.heart(ctx, x + 12 + i * (ds * 1.02), y + ds * 0.55, ds, clamp(p.hydration - i, 0, 1));
     y += ds * 1.35;
     // stars / presents / secrets
-    const row = (icon, label, col) => { this.pill(ctx, x, y, 86, 24, 'rgba(14,30,70,0.6)'); this.icon(ctx, icon, x + 13, y + 12, 20); this.text(ctx, label, x + 50, y + 12.5, 12, col || '#ffffff'); y += 28; };
+    const row = (icon, label, col) => {
+      BurnsLook.uiShape(ctx, () => burnsRR(ctx,x,y,86,24,12), 'rgba(19,34,76,.87)',
+        {drop:2,lw:1.6,outline:'rgba(213,235,255,.95)'}); this.icon(ctx, icon, x + 13, y + 12, 20); this.text(ctx, label, x + 50, y + 12.5, 12, col || '#ffffff'); y += 28; };
     row('glowstick', String(g.glow), '#ffe680');
     const pr = BurnsApp.presentRow ? BurnsApp.presentRow(g) : null;   // the app's own present counter (Motty-O: MottyPresents), else mission tokens
     if (pr) row(BURNS_WORDS.tokenIcon, pr.label, '#ffd0d0');
@@ -14542,7 +14591,8 @@ const BurnsUI = {
     const TK = g._trk;
     if (TK) {
       rects.push([TK.tx, TK.ty, TK.tx + TK.tw, TK.ty + TK.h + 2]);
-      this.pill(ctx, TK.tx, TK.ty, TK.tw, TK.h, 'rgba(14,30,70,0.7)', 'rgba(255,216,74,0.6)');
+      BurnsLook.uiShape(ctx, () => burnsRR(ctx,TK.tx,TK.ty,TK.tw,TK.h,TK.h/2),
+        'rgba(18,32,72,.92)',{drop:2,lw:1.6,outline:'#ffdb83'});
       TK.lines.forEach((ln, i) => this.text(ctx, ln, TK.tx + TK.tw / 2, TK.ty + 13.5 + i * 13.5, 12, '#fff6d8', { ui: true, stroke: false }));
     }
     // toasts (below the tracker / boss bar stack)
@@ -17040,7 +17090,7 @@ try { if (window.BRADY_BURNS) window.BRADY_BURNS.BurnsDJ = BurnsDJ; } catch (e) 
    Files 50_motty_* load after the engine (40_/41_) and before the worlds (60_motty_world*).
    ============================================================ */
 
-const MOTTY_VERSION = '0.1.0';
+const MOTTY_VERSION = '0.1.1';
 BurnsApp.name = 'SUPER MOTTY-O';   // the game is "Super Motty-O"; the character stays Motty-O
 BurnsWorlds.firstNum = 0;   // the campaign starts at "World 0"
 
@@ -19869,8 +19919,7 @@ const MottyControls = {
     // the stick: a soft ring that follows the thumb
     const st = Input.stick, hx = st.active ? st.ox : L.stickHome.x, hy = st.active ? st.oy : L.stickHome.y;
     ctx.globalAlpha = st.active ? 0.95 : 0.78;
-    ctx.fillStyle = 'rgba(25,45,93,0.28)'; ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(hx, hy, L.stickHome.r, 0, TAU); ctx.fill(); ctx.stroke();
+    MottyEnamel.stick(ctx,hx,hy,L.stickHome.r);
     let kx = hx, ky = hy;
     if (st.active) { const dx = st.x - st.ox, dy = st.y - st.oy, d = Math.hypot(dx, dy), m = L.stickHome.r * 0.62; kx = hx + (d > m ? dx / d * m : dx); ky = hy + (d > m ? dy / d * m : dy); }
     if (st.active && Math.hypot(kx - hx, ky - hy) > 4) {
@@ -19882,7 +19931,7 @@ const MottyControls = {
     ctx.fillStyle = kg; ctx.beginPath(); ctx.arc(kx, ky, L.r * 0.52, 0, TAU); ctx.fill(); ctx.strokeStyle = 'rgba(40,70,140,0.5)'; ctx.lineWidth = 2; ctx.stroke();
     if (!st.active) { ctx.globalAlpha = 0.85; BurnsUI.text(ctx, 'MOVE', hx, hy + L.stickHome.r + 12, 12, '#ffffff', { stroke: true }); }
     ctx.globalAlpha = 1;
-    // round candy buttons (flat and matte with the look record's hud.flat)
+    // Pressed and available actions stay distinct on bright ice and dark roads.
     const flat = BurnsLook.get(null).hud.flat;
     const btn = (b, held, label, col, o) => {
       if (!b || !(b.r > 5)) return; // Some minigames park unused controls offscreen at radius 1.
@@ -19890,13 +19939,7 @@ const MottyControls = {
       ctx.save(); ctx.translate(b.x, b.y); const k = held ? 0.92 : 1; ctx.scale(k, k);
       ctx.globalAlpha = o.dim ? 0.7 : 1;
       if (flat) {
-        // A shallow inset and a travelling cooldown ring keep the label legible.
-        BurnsLook.uiShape(ctx, () => { ctx.beginPath(); ctx.arc(0, 0, b.r, 0, TAU); }, BurnsLook.uiFill(col, { light: 0.06 }), { drop: held ? 1.5 : 4, lw: 3.5 });
-        ctx.lineWidth = 3; ctx.lineCap = 'round';
-        ctx.strokeStyle = held ? 'rgba(34,28,76,0.26)' : 'rgba(255,255,255,0.34)';
-        ctx.beginPath(); ctx.arc(0, 0, b.r - 5, -2.78, -0.64); ctx.stroke();
-        ctx.strokeStyle = 'rgba(32,27,72,0.19)';
-        ctx.beginPath(); ctx.arc(0, 0, b.r - 4, 0.29, 2.85); ctx.stroke();
+        MottyEnamel.disc(ctx,b.r,col,held,o.active);
         if (o.cd > 0) {
           ctx.fillStyle = 'rgba(25,24,64,0.38)'; ctx.beginPath(); ctx.arc(0, 0, b.r - 2, 0, TAU); ctx.fill();
           ctx.strokeStyle = '#ffe184'; ctx.lineWidth = 4;
@@ -19912,21 +19955,25 @@ const MottyControls = {
         if (o.cd > 0) { ctx.fillStyle = 'rgba(10,20,50,0.45)'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, b.r - 2, -Math.PI / 2, -Math.PI / 2 + TAU * o.cd); ctx.closePath(); ctx.fill(); }
         ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.ellipse(-b.r * 0.25, -b.r * 0.45, b.r * 0.42, b.r * 0.2, -0.3, 0, TAU); ctx.fill();
       }
-      if (o.icon) BurnsUI.icon(ctx, o.icon, 0, -b.r * 0.2, b.r * 0.62);
+      if (o.glyph) MottyEnamel.glyph(ctx, o.glyph, 0, -b.r*.25, b.r*.59);
+      else if (o.icon) BurnsUI.icon(ctx, o.icon, 0, -b.r * 0.2, b.r * 0.62);
       const fs = Math.max(14, Math.round(b.r * (label.length > 6 ? 0.27 : label.length > 4 ? 0.32 : 0.38)));
       ctx.font = `${fs}px ${FONT_DISPLAY}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       let size = fs; while (ctx.measureText(label).width > b.r * 1.75 && size > 11) { size--; ctx.font = `${size}px ${FONT_DISPLAY}`; }
-      const ly = o.icon ? b.r * 0.42 : 2;
+      const ly = o.glyph ? b.r * .34 : o.icon ? b.r * 0.42 : 2;
       ctx.lineJoin = 'round'; ctx.lineWidth = flat ? 5 : 4; ctx.strokeStyle = flat ? 'rgba(46,34,86,0.6)' : 'rgba(0,0,0,0.35)'; ctx.strokeText(label, 0, ly);
       ctx.fillStyle = '#ffffff'; ctx.fillText(label, 0, ly);
       ctx.restore();
     };
     const veh = p.vehicle;
-    btn(L.jump, Input.jump, veh && veh.kind === 'car' ? 'HONK' : 'JUMP', '#5a8ad0');
+    const honk = veh && veh.kind === 'car';
+    btn(L.jump, Input.jump, honk ? 'HONK' : 'JUMP', '#366ace', { glyph:honk?'horn':'jump' });
     // with nothing nearby ACTION is a friendly WAVE (nearby family wave back); riding, it gets you off
     const act = g.prompt || (veh ? (veh.motty ? 'GET OFF' : 'BELL') : p.ammo > 0 ? 'THROW' : 'WAVE');
     const ci = act.indexOf(': ');
-    btn(L.action, Input.action, ci > 0 ? act.slice(0, ci) : act, g.prompt || veh ? '#ff7a2a' : '#f0a020', { dim: false });
+    const label = ci > 0 ? act.slice(0, ci) : act;
+    btn(L.action, Input.action, label, g.prompt || veh ? '#f05a28' : '#e99916',
+      { active:!!g.prompt, glyph:MottyEnamel.action(label) });
     if (B.power && Input.hud && Input.hud.indexOf(B.power) >= 0) {
       const c = MottyCast.get(MottyCast.current(g)), F = veh ? MottyRides.funDef(g) : null;
       if (F) { const cdv = veh.motty.funCd ? clamp((veh.motty.funCd - g.time) / (F.cooldown || 1.2), 0, 1) : 0; btn(B.power, Input.hudHeld.power, F.label, '#c860e8', { cd: cdv, icon: F.icon }); }
@@ -20037,16 +20084,50 @@ const MottyNext = {
   clear(g, x, y, w, h, ax, ay) {
     // the HUD pills and the touch controls (JUMP, ACTION, POWER, the stick): the arrow and its label never sit on a control
     const L = typeof Input !== 'undefined' && Input.layout, btn = L ? [L.jump, L.action, g.mottyBtns && g.mottyBtns.power, L.stickHome].filter(b => b && b.x !== undefined) : [];
-    const R = (g.hudRects || []).concat(btn.map(b => { const r = (b.r || 40) + 6; return [b.x - r, b.y - r, b.x + r, b.y + r]; })), hit = (cx, cy) => R.find(r => cx - w / 2 < r[2] + 4 && cx + w / 2 > r[0] - 4 && cy - h / 2 < r[3] + 4 && cy + h / 2 > r[1] - 4);
-    let r = hit(x, y); if (!r) return [x, y];
-    if (ax !== undefined && !hit(ax, ay)) return [ax, ay];
-    for (let i = 0; i < 4 && r; i++) {
-      const moves = [[r[2] + 6 + w / 2, y], [r[0] - 6 - w / 2, y], [x, r[3] + 6 + h / 2], [x, r[1] - 6 - h / 2]].filter(q => q[0] - w / 2 >= 2 && q[0] + w / 2 <= Game.cssW - 2 && q[1] - h / 2 >= 2 && q[1] + h / 2 <= Game.cssH - 2);
-      if (!moves.length) break;
-      moves.sort((p, q) => Math.hypot(p[0] - x, p[1] - y) - Math.hypot(q[0] - x, q[1] - y));
-      x = moves[0][0]; y = moves[0][1]; r = hit(x, y);
+    const rects = (g.hudRects || []).concat(g.labelRects || []);
+    for (const b of btn) {
+      const r=(b.r||40)+6;
+      rects.push([b.x-r,b.y-r,b.x+r,b.y+r]);
     }
-    return [x, y];
+    const S=BurnsUI.safe(), left=S.l+w/2+3, right=Game.cssW-S.r-w/2-3;
+    const top=S.t+h/2+3, bottom=Game.cssH-S.b-h/2-3;
+    x=clamp(x,left,right); y=clamp(y,top,bottom);
+    const hit=(cx,cy)=>rects.some(r => cx-w/2<r[2]+4 && cx+w/2>r[0]-4 && cy-h/2<r[3]+4 && cy+h/2>r[1]-4);
+    if(!hit(x,y))return [x,y];
+    if(ax!==undefined && ax>=left && ax<=right && ay>=top && ay<=bottom && !hit(ax,ay))return [ax,ay];
+    // Try each boundary once. Repeatedly pushing off the closest edge can
+    // bounce between two adjacent buttons, landing back under the thumb.
+    let best=Infinity, bx=x, by=y;
+    const consider=(cx,cy)=>{
+      if(cx<left || cx>right || cy<top || cy>bottom)return;
+      const d=(cx-x)**2+(cy-y)**2;
+      if(d<best && !hit(cx,cy)){best=d;bx=cx;by=cy;}
+    };
+    for(const r of rects) {
+      consider(r[2]+6+w/2,y);consider(r[0]-6-w/2,y);
+      consider(x,r[3]+6+h/2);consider(x,r[1]-6-h/2);
+    }
+    return [bx,by];
+  },
+  // Nearby objects get small captions only when there's room next to the
+  // actual object. A remote floating name would point at the wrong item.
+  nearby(g,ctx) {
+    if(!g.player || g.modal || g.cine || g.paused || g.dialog.open || g.state!=='play' || window.__burnsHideHUD)return;
+    const p=g.player, o=this._pickup || (this._pickup={});
+    for(const item of g.pickups.items) {
+      if(item.taken || !item.label || (item.hidden && !g.revealOn()) ||
+         (item.gate && g.missions.state(item.mission)!=='active'))continue;
+      const d2=(item.x-p.x)**2+(item.z-p.z)**2;
+      if(d2>81 || !g.R.project(item.x,item.y0+.75,item.z,Game.cssW,Game.cssH,o))continue;
+      const w=BurnsUI.measure(ctx,item.label,12,true)+18;
+      const [x,y]=this.clear(g,o.x,o.y,w,22);
+      if(Math.abs(x-o.x)>36 || Math.abs(y-o.y)>46)continue;
+      g.labelRects.push([x-w/2,y-11,x+w/2,y+11]);
+      ctx.save();ctx.globalAlpha=clamp((81-d2)/21,0,1);
+      ctx.fillStyle='rgba(23,43,93,.88)';burnsRR(ctx,x-w/2,y-11,w,22,10);ctx.fill();
+      BurnsUI.text(ctx,item.label,x,y+.5,12,'#fff9ed',{ui:true,stroke:false});
+      ctx.restore();
+    }
   },
   draw(g, ctx) {
     if (g.state !== 'play' || g.cine || g.dialog.open || g.paused || window.__burnsHideHUD) return;
@@ -20345,6 +20426,202 @@ const MottyWave = {
     return onAction.call(this);
   };
 }
+
+/* ---- 50_motty_da_enamel.js ---- */
+/* Shared control artwork. Paths are in a 32-unit square. None of these
+   decorative layers own input, affect the hit targets or start a timer. */
+const MottyEnamel = (() => {
+  const paths = {
+    play:'M7 5 Q7 1 11 3 L28 14 Q31 16 28 18 L11 29 Q7 31 7 27 Z',
+    jump:'M2 15 L16 2 L30 15 L25 20 L20 15 V25 H12 V15 L7 20 Z M9 28 H23 V31 H9Z',
+    wave:'M10 28 Q5 26 2 16 Q1 12 5 13 L9 18 L6 7 Q6 4 9 5 L13 15 L12 4 Q12 1 15 2 L17 14 L19 4 Q20 1 22 4 L21 15 L25 9 Q28 7 28 11 L25 23 Q22 32 10 28 Z',
+    chat:'M3 6 Q3 3 7 3 H25 Q29 3 29 7 V19 Q29 23 25 23 H15 L6 30 L7 23 Q3 23 3 19 Z',
+    map:'M2 7 L10 3 V25 L2 29 Z M12 3 L20 7 V29 L12 25 Z M22 7 L30 3 V25 L22 29 Z',
+    family:'M16 3 A5 5 0 1 1 15.99 3 M7 27 Q7 15 16 15 Q25 15 25 27 Z M5 9 A3.5 3.5 0 1 1 4.99 9 M27 9 A3.5 3.5 0 1 1 26.99 9 M1 25 Q0 17 8 18 Q5 21 5 25 Z M31 25 Q32 17 24 18 Q27 21 27 25 Z',
+    horn:'M3 13 H10 L21 5 V27 L10 19 H3 Z M24 11 Q30 16 24 21 L23 18 Q26 16 23 14 Z M27 6 Q37 16 27 26 L26 23 Q33 16 26 9 Z',
+    ride:'M6 9 H19 L15 5 L19 1 L31 12 L19 23 L15 19 L19 15 H6 Z M2 19 H11 V22 H2 Z M6 25 H19 V28 H6 Z',
+    star:'M16 1 L21 11 L32 12 L24 20 L26 31 L16 26 L6 31 L8 20 L0 12 L11 11 Z',
+    gift:'M3 16 H14 V29 H3 Z M18 16 H29 V29 H18 Z M1 9 H14 V14 H1 Z M18 9 H31 V14 H18 Z M16 8 C-9 9 7 -9 16 6 C25 -9 41 9 16 8'
+  };
+  const icons = {};
+  function glyph(c, name, x, y, d, col) {
+    c.save(); c.translate(x-d/2,y-d/2); c.scale(d/32,d/32);
+    c.fillStyle=col || '#fff8db'; c.strokeStyle=c.fillStyle;
+    if (name === 'settings') {
+      c.translate(16,16);
+      for(let i=0;i<8;i++) { c.rotate(Math.PI/4); c.fillRect(-2.4,9,4.8,6); }
+      c.beginPath(); c.arc(0,0,8.6,0,TAU); c.lineWidth=6; c.stroke();
+    } else {
+      const key = paths[name] ? name : 'star';
+      const shape = icons[key] || (icons[key] = new Path2D(paths[key]));
+      c.fill(shape);
+      if(name==='chat') {
+        c.fillStyle='#914210';
+        for(let x=9;x<25;x+=7) { c.beginPath();c.arc(x,13,1.9,0,TAU);c.fill(); }
+      }
+    }
+    c.restore();
+  }
+  function vertical(c,y,h,a,b) {
+    const g=c.createLinearGradient(0,y,0,y+h);
+    g.addColorStop(0,a); g.addColorStop(1,b); return g;
+  }
+  function menu(c,b,focused) {
+    const {x,w,h}=b, pressed=b._press>0, y=b.y+(pressed?2:0), r=Math.min(16,h*.36);
+    const hot=b.primary&&!b.disabled, ink=hot?'#8c2436':'#132663';
+    const rim=focused||hot?'#ffe69b':'#e5f3ff';
+    const fill=b.disabled ? '#707692' : hot ? vertical(c,y,h,'#ff8270','#d8334d')
+      : b.entry ? vertical(c,y,h,'#344e8b','#1b3165') : vertical(c,y,h,'#557fe2','#2b4fa5');
+    c.save();
+    const rect=(offset,color)=>{ c.fillStyle=color; burnsRR(c,x,y+offset,w,h,r); c.fill(); };
+    rect(pressed?1:4,ink); rect(0,fill);
+    c.strokeStyle=rim; c.lineWidth=focused?3:2; c.stroke();
+    c.lineWidth=1.4; c.strokeStyle='rgba(255,255,255,.27)';
+    c.beginPath(); c.moveTo(x+4,y+r); c.quadraticCurveTo(x+4,y+3,x+r,y+3);
+    c.lineTo(x+w-r,y+3); c.quadraticCurveTo(x+w-4,y+3,x+w-4,y+r); c.stroke();
+    if (b.label) {
+      let fs=b.size||Math.min(16,h*.36);
+      c.font=fs+'px '+FONT_DISPLAY; c.textAlign='center'; c.textBaseline='middle';
+      if (b.emblem) {
+        while (fs>12 && c.measureText(b.label).width>w-h*.58-22) c.font=(--fs)+'px '+FONT_DISPLAY;
+      }
+      const text=c.measureText(b.label).width;
+      const icon=b.emblem && w-text>h*.58+21;
+      const d=icon ? Math.min(h*.48,w-text-19) : 0, dx=icon?(d+9)*.5:0;
+      if(icon) glyph(c,b.emblem,x+(w-text)/2-dx+d/2,y+h*.5,d,hot?'#fff5bd':'#e8f5ff');
+      c.lineJoin='round'; c.lineWidth=3.2; c.strokeStyle=hot?'#a62b40':'#233f82';
+      c.strokeText(b.label,x+w/2+dx,y+h/2+1,w-8);
+      c.fillStyle=b.disabled?'#ced3e0':'#ffffff'; c.fillText(b.label,x+w/2+dx,y+h/2+1,w-8);
+    }
+    c.restore();
+  }
+  function disc(c,r,col,held,live) {
+    const circle=(y,d,fill)=>{ c.beginPath();c.arc(0,y,d,0,TAU); c.fillStyle=fill;c.fill(); };
+    const drop=held?1:Math.min(4,r*.09);
+    circle(drop+1,r+1,'rgba(19,29,70,.55)');
+    circle(drop,r,shade(col,-.4));
+    circle(0,r,vertical(c,-r,r*2,shade(col,held?0:.21),shade(col,held?-.3:-.17)));
+    c.lineWidth=live?3.3:2.6; c.strokeStyle=live?'#ffea98':'#f9fbff';c.stroke();
+    c.lineCap='round'; c.lineWidth=2;
+    c.beginPath();c.arc(0,0,r-4,-2.74,-.44);c.strokeStyle='rgba(255,255,255,.4)';c.stroke();
+    if (live && !held) {
+      c.lineWidth=2; c.strokeStyle='#fff6c6';
+      const t=Game.frames*.026;
+      for(let i=0;i<2;i++){ c.beginPath();c.arc(0,0,r-4,t+i*Math.PI,t+i*Math.PI+.55);c.stroke(); }
+    }
+  }
+  function stick(c,x,y,r) {
+    c.save(); c.translate(x,y); c.fillStyle='rgba(18,38,83,.40)';
+    c.strokeStyle='rgba(244,250,255,.92)';c.lineWidth=2;
+    c.beginPath();c.arc(0,0,r,0,TAU);c.fill();c.stroke();
+    c.beginPath();c.arc(0,0,r*.63,0,TAU);c.strokeStyle='rgba(235,245,255,.25)';c.stroke();
+    c.lineWidth=3;c.lineCap='round';c.lineJoin='round';c.strokeStyle='#ffffff';
+    for(let i=0;i<4;i++) {
+      c.beginPath();c.moveTo(-r*.1,-r*.77);c.lineTo(0,-r*.86);c.lineTo(r*.1,-r*.77);c.stroke();
+      c.rotate(Math.PI*.5);
+    }
+    c.restore();
+  }
+  function action(label) {
+    if (/^(TALK|ASK|CHAT|HELLO|CALL|SPEAK)/.test(label)) return 'chat';
+    if (/^(RIDE|GO|DRIVE|EXIT|GET|BOARD|ENTER|LEAVE)/.test(label)) return 'ride';
+    if (/^(TAKE|OPEN|PICK|GIVE|WRAP)/.test(label)) return 'gift';
+    return label==='WAVE' ? 'wave':'star';
+  }
+  return {menu,disc,glyph,stick,action,vertical};
+})();
+
+/* ---- 50_motty_dc_trail.js ---- */
+/* A small winter landscape shared by the chapter trail and the story
+   cards. Cache the static scenery on the owning scene only. */
+const MottyTrail = {
+  paint(c,w,h) {
+    const random=mulberry32(121425);
+    const sky=c.createLinearGradient(0,0,0,h);
+    sky.addColorStop(0,'#101d50'); sky.addColorStop(.39,'#354d9a');
+    sky.addColorStop(.69,'#bc95c9'); sky.addColorStop(.83,'#ffbc98'); sky.addColorStop(1,'#f1cfd8');
+    c.fillStyle=sky;c.fillRect(0,0,w,h);
+    const x=w*.77, y=h*.35, r=Math.min(20,h*.094);
+    const glow=c.createRadialGradient(x,y,0,x,y,r*4.6);
+    glow.addColorStop(0,'#fff4ba');glow.addColorStop(.24,'rgba(255,227,165,.48)');glow.addColorStop(1,'rgba(255,232,183,0)');
+    c.fillStyle=glow;c.fillRect(0,0,w,h);
+    c.fillStyle='#ffefbe';c.beginPath();c.arc(x,y,r,0,TAU);c.fill();
+    for(let i=0;i<110;i++){
+      const a=random()*w,b=random()*h*.7;
+      c.fillStyle='rgba(251,251,255,'+(.25+.7*random())+')';
+      c.beginPath();c.arc(a,b,random()*.85+.25,0,TAU);c.fill();
+      if(i%11===0){c.fillRect(a-.45,b-3,.9,6);c.fillRect(a-2,b-.45,4,.9);}
+    }
+    for(let row=0;row<3;row++) {
+      const base=h*(.6+row*.115), f=row*2.6+.43;
+      const ridge=a=>base+h*(.058*Math.sin(8*a/w+f)+.035*Math.sin(16*a/w-f)+.009*Math.sin(60*a/w+f));
+      c.fillStyle=['#6373b4','#445898','#263f78'][row];
+      c.beginPath(); c.moveTo(0,h);
+      for(let i=0;i<=w+3;i+=3) c.lineTo(i,ridge(i));
+      c.lineTo(w,h);c.fill();
+      for(let i=0;i<w;i+=3+random()*5) {
+        const b=ridge(i)+4, height=(.028+random()*.085)*h*(.4+.46*row);
+        c.beginPath();
+        for(let j=0;j<3;j++){
+          const u=height*(.12+j*.05), v=b-height*(.46-.23*j);
+          c.moveTo(i-u,v);c.lineTo(i,v-height*.54);c.lineTo(i+u,v);
+        }
+        c.fill();
+      }
+    }
+    for(let i=0;i<24;i++) {
+      const x=random()*w,y=h*(.806+random()*.12),r=5+random()*11;
+      c.fillStyle='#152855';c.fillRect(x-r,y-r*1.15,r*2,r*2);
+      c.fillStyle='#afc9f1';c.beginPath();c.moveTo(x-r-2,y-r);c.lineTo(x,y-r*1.95);c.lineTo(x+r+2,y-r);c.fill();
+      c.fillStyle='#ffd284';c.fillRect(x-r*.7,y-r*.7,r*.45,r*.55);c.fillRect(x+r*.3,y-r*.7,r*.44,r*.55);
+    }
+    c.fillStyle='#c2d5f2';c.beginPath();c.moveTo(0,h);
+    for(let a=0;a<=w+5;a+=5)c.lineTo(a,h*(.89+.033*Math.sin(a*.025)));
+    c.lineTo(w,h);c.fill();
+  },
+  landscape(c,s,w,h,t) {
+    const d=Math.min(2,Game.dpr), key=w+'|'+h+'|'+d;
+    if(s.trailKey!==key) {
+      const image=makeCanvas(Math.ceil(w*d),Math.ceil(h*d)),g=image.getContext('2d');
+      g.scale(d,d);this.paint(g,w,h);s.trailSky=image;s.trailKey=key;
+    }
+    c.drawImage(s.trailSky,0,0,w,h);
+    c.save();c.fillStyle='rgba(255,255,255,.72)';c.beginPath();
+    for(let i=0;i<42;i++) {
+      const x=(w+i*37.71+Math.sin(t*.73+i)*9)%w,y=(i*43.32+t*(6+i%9))%h;
+      c.moveTo(x+1.6,y); c.arc(x,y,.55+i%3*.45,0,TAU);
+    }
+    c.fill();c.restore();
+  },
+  badge(c,id,x,y,r,selected,done,locked,home) {
+    const w=MOTTY_CAMPAIGN[id],key=w.featured, img=MottyPortraits.hd[key];
+    const col=home?'#b5263a':w.col;
+    c.save();c.translate(x,y);
+    const circle=(a,b,d,fill)=>{ c.beginPath(); c.arc(a,b,d,0,TAU);c.fillStyle=fill;c.fill(); };
+    circle(0,3,r+1,'rgba(11,24,55,.58)');
+    circle(0,0,r,MottyEnamel.vertical(c,-r,2*r,shade(col,img ? .58 : .24),shade(col,-.23)));
+    c.save();c.clip();
+    if (img&&!home) {
+      const [cx,span]=MottyPortraits.framing[key];
+      const k=Math.min(r*4.65/img.height,r*1.78/(span*img.width));
+      c.drawImage(img,-img.width*cx*k,-r*.91,img.width*k,img.height*k);
+    } else MottyEnamel.glyph(c,home?'star':'gift',0,0,r*1.29);
+    if(locked) { c.fillStyle='rgba(17,29,54,.56)';c.fillRect(-r,-r,r*2,r*2); }
+    c.restore();
+    c.strokeStyle=selected?'#ffde72':'#fff6dd';c.lineWidth=selected?3.5:2;c.stroke();
+    if(!home){
+      const v=r*.78,u=done?-.8*r:.76*r;
+      circle(v,u,Math.max(7,r*.395),done?'#157856':'#152b59');
+      c.lineWidth=1.3;c.strokeStyle=selected?'#ffe288':'#fff7dc';c.stroke();
+      BurnsUI.text(c,done?'✓':String(id),v,u+.7,Math.max(10,r*.47),'#ffffff',{stroke:false});
+    }
+    if(locked){
+      c.fillStyle='#f8df95';burnsRR(c,-6,-1,12,10,2);c.fill();
+      c.beginPath();c.arc(0,-1,4,Math.PI,TAU);c.lineWidth=2;c.strokeStyle='#f8df95';c.stroke();
+    }
+    c.restore();
+  }
+};
 
 /* ---- 50_motty_e_select.js ---- */
 /* ============================================================
@@ -20714,13 +20991,21 @@ const MottyTitleArt = {
     const P = this;
     // upright: the lettering and the whole family across the width, in the upper part; the buttons stack below it
     if (H > W) {
-      const s = W / (P.FAMILY_R - P.LEFT + 70), h = P.PH * s, y = Math.max(S.t + 16, Math.min(H * 0.16, H - S.b - h - 330));
+      const s = W / (P.FAMILY_R - P.LEFT + 70), h = P.PH * s, y = Math.max(S.t + 42, Math.min(H * 0.16, H - S.b - h - 330));
       return { s, x: -(P.LEFT - 35) * s, y, w: P.PW * s, h, side: false, portrait: true };
     }
     const cover = Math.max(H / P.PH, W / P.PW), at = s => Math.min(0, Math.max(W - P.PW * s, -P.LEFT * s));
     let s = cover, x = at(s);
     const room = W - S.r - (x + P.FAMILY_R * s) - 12;
     if (room >= 168) return { s, x, y: Math.min(0, Math.max(H - P.PH * s, -24 * s)), w: P.PW * s, h: P.PH * s, side: true, room };
+    // Short Safari windows lose the bottom of the photo in cover mode.
+    // Fit every face into the safe part, extending only the edges of the garage.
+    if (W-S.l-S.r >= 500 && W/H >= 1.7) {
+      s=Math.min(H/805,(W-S.l-S.r-180)/(P.FAMILY_R-65));
+      x=S.l-65*s;
+      return {s,x,y:Math.min(0,(H-P.PH*s)/2),w:P.PW*s,h:P.PH*s,side:true,
+        room:W-S.r-(x+P.FAMILY_R*s)-9, extend:true};
+    }
     s = Math.min(cover, W / (P.FAMILY_R - P.LEFT + 24)); x = at(s);
     return { s, x, y: 0, w: P.PW * s, h: P.PH * s, side: false };
   },
@@ -20740,6 +21025,12 @@ const MottyTitleArt = {
       ctx.restore(); return;
     }
     ctx.drawImage(im, F.x, F.y, F.w, F.h);
+    if (F.extend) {
+      const sw=im.naturalWidth||im.width,sh=im.naturalHeight||im.height;
+      const edge=F.x+.84*F.w;
+      if(F.x>0)ctx.drawImage(im,0,0,sw*.025,sh,0,F.y,F.x+.025*F.w,F.h);
+      if(F.x+F.w<W)ctx.drawImage(im,sw*.84,0,sw*.16,sh,edge,F.y,W-edge,F.h);
+    }
     const below = H - (F.y + F.h);
     if (below > 0.5) {
       const sn = this.soft || this.img, sw = sn.naturalWidth || sn.width, sh = sn.naturalHeight || sn.height, k = this.soft ? 1 : 4;
@@ -20826,8 +21117,13 @@ class MottyTitleScene extends BurnsPlayScene {
       btn(play, x, y, w, 58, 22); y += 68; btn(worlds, x, y, w, 54, 19); y += 64; btn(chars, x, y, w, 54, 19); y += 64; btn(sets, x, y, w, 50, 17);
     } else if (F.side) {
       // a column in the garage and the snow at the right
-      const R = W - S.r, w = Math.min(240, F.room), x = R - w; let y = H - S.b - 22 - (58 + 54 + 54 + 50 + 30);
-      btn(play, x, y, w, 58, 22); y += 68; btn(worlds, x, y, w, 54, 19); y += 64; btn(chars, x, y, w, 54, 19); y += 64; btn(sets, x, y, w, 50, 17);
+      const R = W - S.r, w = Math.min(240, F.room), x = R - w;
+      const k = Math.min(1, (H - S.t - S.b - 54) / 246);
+      let y = H - S.b - 22 - 246 * k;
+      btn(play, x, y, w, 58*k, 22); y += 68*k;
+      btn(worlds, x, y, w, 54*k, 19); y += 64*k;
+      btn(chars, x, y, w, 54*k, 19); y += 64*k;
+      btn(sets, x, y, w, 50*k, 17);
     } else {
       // a row along the bottom, below the faces: PLAY at the right, the other two at the left, both clear of the dogs
       const h = 56, y = H - S.b - 8 - h, L = S.l, R = W - S.r, dogs = (y - F.y) / F.s < A.DOG_B;
@@ -20837,6 +21133,8 @@ class MottyTitleScene extends BurnsPlayScene {
       btn(worlds, R - pw, y - h - 8, pw, h, 19);   // WORLDS just above PLAY, under the faces
       MottyA2HS.top = true;   // the add-to-home hint goes up into the sky, out of the row's way
     }
+    const symbols = { PLAY:'play', WORLDS:'map', CHARACTERS:'family', SETTINGS:'settings' };
+    for (const b of list) b.emblem = symbols[b.label];
     this.menuX = list[0].x; list.focus = 0; this.ui = list;
   }
   resize() { super.resize(); if (this.state === 'play') this.buildMenu(); }
@@ -20940,7 +21238,7 @@ class MottyTitleScene extends BurnsPlayScene {
     if (this.appMenu === 'worlds' || this.appMenu === 'worldsure') {
       // WORLDS and its confirm page: a veil over the backdrop, the title, the buttons and their words
       ctx.fillStyle = 'rgba(10,20,56,0.66)'; ctx.fillRect(0, 0, W, H);
-      BurnsUIKit.title(ctx, this.appMenu === 'worlds' ? 'WORLDS' : 'START AGAIN?', W / 2, Math.max(28, S.t + 22), 24);
+      if (this.appMenu !== 'worlds') BurnsUIKit.title(ctx, 'START AGAIN?', W / 2, Math.max(28, S.t + 22), 24);
       BurnsUIKit.drawButtons(ctx, this.ui);
       if (this.appMenu === 'worlds') MottyWorlds.draw(ctx, this.ui); else if (this.worldPick) MottyWorlds.drawSure(ctx, this.worldPick);
       if (this.fade > 0.001) { ctx.fillStyle = `rgba(255,255,255,${this.fade})`; ctx.fillRect(0, 0, W, H); }
@@ -21081,58 +21379,29 @@ class MottyCampaignScene {
     const hit = BurnsUIKit.hitButtons(this.ui); if (hit) hit.fn();
     if (Input.pausePressed) Game.setScene(new MottyTitleScene());
   }
-  // the far hills of the map's backdrop (the look pass): a lilac range, a blue range with a row of snowy pines
-  drawHills(ctx, W, H) {
-    const sky = ctx.createLinearGradient(0, 0, 0, H * 0.4); sky.addColorStop(0, 'rgba(20,50,150,0.45)'); sky.addColorStop(1, 'rgba(255,214,190,0.32)');
-    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H * 0.4);
-    const range = (y0, amp, f, ph, col) => { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(0, H); for (let x = 0; x <= W; x += 16) ctx.lineTo(x, y0 + Math.sin(x * f + ph) * amp + Math.sin(x * f * 2.3 + ph * 1.7) * amp * 0.35); ctx.lineTo(W, H); ctx.closePath(); ctx.fill(); };
-    range(H * 0.24, 12, 0.009, 2.2, '#a9b8e6');
-    range(H * 0.29, 10, 0.014, 0.4, '#8eaadc');
-    ctx.fillStyle = '#4a7a8e';
-    for (let i = 0; i < 26; i++) {
-      const x = (i * 97.3) % W, base = H * 0.29 + Math.sin(x * 0.014 + 0.4) * 10 + Math.sin(x * 0.0322 + 0.68) * 3.5 + 4, h = 16 + (i * 7) % 11, w = h * 0.42;
-      ctx.beginPath(); ctx.moveTo(x, base - h); ctx.lineTo(x + w, base); ctx.lineTo(x - w, base); ctx.closePath(); ctx.fill();
-    }
-    ctx.fillStyle = '#ffffff'; for (let i = 0; i < 26; i++) {
-      const x = (i * 97.3) % W, base = H * 0.29 + Math.sin(x * 0.014 + 0.4) * 10 + Math.sin(x * 0.0322 + 0.68) * 3.5 + 4, h = 16 + (i * 7) % 11, w = h * 0.42;
-      ctx.beginPath(); ctx.moveTo(x, base - h); ctx.lineTo(x + w * 0.42, base - h * 0.58); ctx.lineTo(x - w * 0.42, base - h * 0.58); ctx.closePath(); ctx.fill();
-    }
-  }
   draw(ctx) {
     const W = Game.cssW, H = Game.cssH, dpr = Game.dpr, S = BurnsUI.safe();
     const cid = MottySave.character() || 'motty'; MottyPortraits.bakeNext(this.portraits);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const bg = ctx.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#2a5ac8'); bg.addColorStop(0.6, '#7ab8f0'); bg.addColorStop(1, '#eaf4ff');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-    // the look pass (off with ?look=0): a deeper winter sky, two far ranges of blue hills with snowy pines, soft shading
-    // on the near snow and a soft shadow under every stop on the trail
-    if (MottyLook.on) this.drawHills(ctx, W, H);
-    // rolling snowy hills behind the trail
-    ctx.fillStyle = '#f4f8ff'; ctx.beginPath(); ctx.moveTo(0, H); for (let x = 0; x <= W; x += 20) ctx.lineTo(x, H * 0.36 + Math.sin(x * 0.012 + 1) * 14); ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
-    if (MottyLook.on) {
-      const sg = ctx.createLinearGradient(0, H * 0.34, 0, H * 0.62); sg.addColorStop(0, 'rgba(150,178,230,0)'); sg.addColorStop(1, 'rgba(150,178,230,0.38)');
-      ctx.fillStyle = sg; ctx.fillRect(0, H * 0.34, W, H * 0.66);
-      ctx.fillStyle = 'rgba(70,90,150,0.2)'; for (const N of this.nodes) { ctx.beginPath(); ctx.ellipse(N.x + 3, N.y + N.r * 0.95, N.r * 1.05, N.r * 0.32, 0, 0, TAU); ctx.fill(); }
-    }
+    ctx.fillStyle='#c2d5f2';ctx.fillRect(0,0,W,H);
+    MottyTrail.landscape(ctx,this,W,this.panel.y+8,this.t);
     const left = this.ui[3].x + this.ui[3].w, right = this.ui[2].x;
     const center = this.tall ? W / 2 : (left + right) / 2;
     const top = S.t + (this.tall ? 66 : 15), pv = this.progress;
     BurnsUIKit.title(ctx, 'THE CHASE', center, top, this.tall ? 22 : Math.min(22, (right - left) / 8));
     const progress = 'Presents recovered  ' + pv.found + ' / ' + pv.total;
     BurnsUI.text(ctx, progress, center, top + 22, BurnsUI.fitSize(ctx, progress, 13, this.tall ? W - 24 : right - left - 10, true), '#ffffff', { ui: true });
-    // the trail
-    ctx.strokeStyle = 'rgba(160,110,60,0.55)'; ctx.lineWidth = 8; ctx.setLineDash([2, 12]); ctx.lineCap = 'round'; ctx.beginPath();
-    this.nodes.forEach((N, i) => i ? ctx.lineTo(N.x, N.y) : ctx.moveTo(N.x, N.y)); ctx.stroke(); ctx.setLineDash([]);
-    for (const N of this.nodes) {
-      const st = N.state, on = N.i === this.sel, b = on ? Math.sin(this.t * 4) * 3 : 0;
-      ctx.save(); ctx.translate(N.x, N.y - b);
-      ctx.shadowColor = 'rgba(0,20,60,0.35)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3;
-      ctx.fillStyle = st === 'locked' ? '#9aa4b8' : st === 'soon' ? '#c8d0e0' : N.w.col; ctx.beginPath(); ctx.arc(0, 0, N.r * (on ? 1.18 : 1), 0, TAU); ctx.fill();
-      ctx.shadowColor = 'transparent'; ctx.lineWidth = on ? 4 : 3; ctx.strokeStyle = on ? '#ffd23a' : '#ffffff'; ctx.stroke();
-      BurnsUI.text(ctx, String(N.w.id), 0, 1, N.r * 0.9, '#ffffff', { stroke: true });
-      if (st === 'done') BurnsUI.text(ctx, '✓', N.r * 0.8, -N.r * 0.8, 16, '#3ac85a', { stroke: true });
-      if (st === 'locked') { ctx.fillStyle = '#5a6478'; burnsRR(ctx, -7, N.r * 0.45, 14, 10, 3); ctx.fill(); }
-      ctx.restore();
+    ctx.save();
+    ctx.lineCap='round';ctx.lineJoin='round';
+    ctx.beginPath();
+    this.nodes.forEach((N,i) => i ? ctx.lineTo(N.x,N.y) : ctx.moveTo(N.x,N.y));
+    ctx.strokeStyle='rgba(20,32,76,.52)';ctx.lineWidth=7;ctx.stroke();
+    ctx.strokeStyle='#ffdd8e';ctx.lineWidth=3;ctx.setLineDash([1,8]);ctx.stroke();
+    ctx.restore();
+    for(const N of this.nodes) {
+      const on=N.i===this.sel;
+      MottyTrail.badge(ctx,N.i,N.x,N.y-(on?Math.sin(this.t*3)*2:0),N.r*(on?1.09:.95),
+        on,N.state==='done',N.state==='locked'||N.state==='soon');
     }
     // the chosen world
     const P = this.panel, w = MOTTY_CAMPAIGN[this.sel], st = this.nodes[this.sel].state;
@@ -21232,23 +21501,46 @@ class MottyStoryScene {
     const W = Game.cssW, H = Game.cssH, dpr = Game.dpr, t = this.t, w = this.w;
     if (w && MottyCast.get(w.featured)) MottyPortraits.bakeNext([w.featured]);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const bg = ctx.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#1a3a8a'); bg.addColorStop(1, w ? shade(w.col, -0.2) : '#3a6ad8');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = 'rgba(255,255,255,0.7)'; for (let i = 0; i < 50; i++) { const x = (i * 97.3 + Math.sin(t + i) * 10) % W, y = ((i * 53.1) + t * 22 * (0.5 + (i % 5) / 5)) % H; ctx.beginPath(); ctx.arc(x, y, 1.5 + (i % 3), 0, TAU); ctx.fill(); }
-    const k = clamp(t / 0.6, 0, 1), cw = Math.min(W - 40, 700), ch = Math.min(H - 60, 300), cx = (W - cw) / 2, cy = (H - ch) / 2 + (1 - easeOut(k)) * 30;
+    MottyTrail.landscape(ctx,this,W,H,t);
+    const S=BurnsUI.safe(), room=W-S.l-S.r, height=H-S.t-S.b;
+    const k=clamp(t/.6,0,1), cw=Math.min(room-12,700), tall=cw<460 && height>420;
+    const ch=Math.min(height-16,tall ? 500 : 300);
+    const cx=S.l+(room-cw)/2,cy=S.t+(height-ch)/2+(1-easeOut(k))*18;
     ctx.save(); ctx.globalAlpha = k;
     ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 20; ctx.fillStyle = '#fffaf0'; burnsRR(ctx, cx, cy, cw, ch, 24); ctx.fill(); ctx.shadowColor = 'transparent';
     ctx.strokeStyle = w ? w.col : '#e8364a'; ctx.lineWidth = 6; burnsRR(ctx, cx + 8, cy + 8, cw - 16, ch - 16, 18); ctx.stroke();
-    const feat = w && MottyCast.get(w.featured), pw = feat ? Math.min(ch - 50, 200) * 0.78 : 0;
-    if (feat) MottyPortraits.draw(ctx, feat.id, cx + 24, cy + 25, pw, ch - 50, feat.kind === 'dog' ? 'full' : 'full', shade(feat.col, 0.6));
-    const tx = cx + 24 + (feat ? pw + 20 : 10), tw = cx + cw - 24 - tx;
-    if (w) {
-      BurnsUI.text(ctx, BurnsWorlds.label(w.id).toUpperCase(), tx, cy + 40, 15, w.col, { align: 'left', stroke: false });
-      ctx.save(); ctx.font = `${BurnsUI.fitSize(ctx, w.title.toUpperCase(), 28, tw)}px ${FONT_DISPLAY}`; ctx.fillStyle = '#1a2a5a'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(w.title.toUpperCase(), tx, cy + 74); ctx.restore();
+    const feat=w && MottyCast.get(w.featured), slim=ch<250;
+    const ph=tall ? Math.min(158,ch*.32) : ch-50;
+    const pw=feat ? Math.min(ph*.78,cw*.28) : 0;
+    if(feat) MottyPortraits.draw(ctx,feat.id,tall?cx+(cw-pw)/2:cx+24,cy+23,pw,ph,'full',shade(feat.col,.6));
+    const tx=cx+26+(!tall&&feat?pw+18:0),tw=cx+cw-26-tx;
+    const ty=cy+(tall&&feat?ph+43:slim?30:40), titleY=ty+(slim?24:32);
+    const start=w?titleY+(slim?19:26):ty, space=cy+ch-49-start;
+    if(w){
+      BurnsUI.text(ctx,BurnsWorlds.label(w.id).toUpperCase(),tx,ty,14,shade(w.col,-.22),{align:'left',stroke:false});
+      const title=w.title.toUpperCase();
+      BurnsUI.text(ctx,title,tx,titleY,BurnsUI.fitSize(ctx,title,slim?22:27,tw),'#192f5b',{align:'left',stroke:false});
     }
-    const shown = this.line.slice(0, Math.floor(this.line.length * clamp((t - 0.5) / 1.6, 0, 1)));
-    ctx.save(); ctx.font = `600 17px ${FONT_UI}`; ctx.fillStyle = '#2a3a5a'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    BurnsUI.wrap(ctx, this.line, tw).forEach((l, i) => { let n = 0; for (let j = 0; j < i; j++) n += BurnsUI.wrap(ctx, this.line, tw)[j].length + 1; const vis = shown.length - n; if (vis > 0) ctx.fillText(l.slice(0, vis), tx, cy + 104 + i * 25); });
+    ctx.save(); ctx.fillStyle='#263954';ctx.textAlign='left';ctx.textBaseline='top';
+    // Wrap once per layout. Preserve the typewriter effect without remeasuring
+    // all preceding lines on every frame.
+    const key=tw+'|'+space+'|'+this.line;
+    if(key!==this.wrapKey) {
+      let fs=18,lines;
+      do {
+        ctx.font='600 '+fs+'px '+FONT_UI; lines=BurnsUI.wrap(ctx,this.line,tw);
+        if(lines.length*(fs+4)<=space || fs===11)break;
+        fs--;
+      } while(true);
+      this.wrapKey=key;this.copy={lines,fs};
+    }
+    const {lines,fs}=this.copy;
+    ctx.font='600 '+fs+'px '+FONT_UI;
+    let left=Math.floor(this.line.length*clamp((t-.5)/1.6,0,1));
+    for(let i=0;i<lines.length&&left>0;i++){
+      ctx.fillText(lines[i].slice(0,left),tx,start+i*(fs+4),tw);
+      left-=lines[i].length+1;
+    }
     ctx.restore();
     if (t > 0.8) BurnsUI.text(ctx, 'TAP TO CONTINUE', cx + cw - 24, cy + ch - 30 + Math.sin(t * 4) * 2, 13, '#e8364a', { align: 'right', stroke: false });
     ctx.restore();
@@ -21326,10 +21618,12 @@ const MottyWorlds = {
 
   /* ---- the WORLDS page (the title's and the pause menu's): two columns of big buttons ---- */
   buttons(pick, back) {
-    const W = Game.cssW, H = Game.cssH, S = BurnsUI.safe(), L = this.list(), cols = 2, rows = Math.ceil(L.length / cols);
-    const y0 = Math.max(S.t + 66, 72), pitch = Math.min(66, (H - S.b - 6 - y0) / rows), gap = 14;
-    const cw = Math.min(340, (W - S.l - S.r - 16 - gap) / cols), x0 = (W - cw * cols - gap) / 2;
-    const list = L.map((e, i) => ({ x: x0 + Math.floor(i / rows) * (cw + gap), y: y0 + (i % rows) * pitch, w: cw, h: Math.max(44, pitch - 8), label: '', entry: e, fn: () => pick(e) }));
+    const W=Game.cssW,H=Game.cssH,S=BurnsUI.safe(), L=this.list(), span=W-S.l-S.r;
+    const cols=span<520 && H>W ? 1:2, rows=L.length/cols;
+    const y0=Math.max(S.t+66,72), pitch=Math.min(70,(H-S.b-y0)/rows),gap=12;
+    const cw=Math.min(358,(span-12-gap*(cols-1))/cols), x0=S.l+(span-cw*cols-gap*(cols-1))/2;
+    const list=L.map((e,i)=>({x:x0+Math.floor(i/rows)*(cw+gap), y:y0+(i%rows)*pitch,
+      w:cw,h:pitch-Math.min(9,pitch*.16),label:'',entry:e,fn:()=>pick(e)}));
     list.push({ x: S.l + 4, y: S.t + 2, w: 104, h: 42, label: '◀ BACK', size: 14, fn: back });
     list.focus = 0;
     return list;
@@ -21337,15 +21631,17 @@ const MottyWorlds = {
   // the page's words: the line under the title and each button's badge, world number and name
   draw(ctx, list) {
     const W = Game.cssW, S = BurnsUI.safe();
-    BurnsUI.text(ctx, 'Start any world from the beginning. Presents, ribbons and stickers stay.', W / 2, Math.max(S.t + 48, 54), BurnsUI.fitSize(ctx, 'Start any world from the beginning. Presents, ribbons and stickers stay.', 14, W - S.l - S.r - 240, true), '#fff6d8', { ui: true, stroke: false });
-    for (const b of list) {
-      const e = b.entry; if (!e) continue;
-      const y = b.y + (b._press > 0 ? 2 : 0), r = Math.min(19, b.h * 0.38), cx = b.x + 12 + r, cy = y + b.h / 2;
-      ctx.save(); ctx.fillStyle = e.col; ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#ffffff'; ctx.stroke(); ctx.restore();
-      BurnsUI.text(ctx, String(e.id), cx, cy + 1, r * 1.1, '#ffffff', { stroke: true });
-      const tx = cx + r + 12, tw = b.x + b.w - tx - 10, nm = e.name.toUpperCase();
-      BurnsUI.text(ctx, e.label + (e.home ? ' · THE ENDING' : ''), tx, y + b.h * 0.3, 12, '#ffd23a', { align: 'left', stroke: false, ui: true });
-      BurnsUI.text(ctx, nm, tx, y + b.h * 0.64, BurnsUI.fitSize(ctx, nm, 18, tw), '#ffffff', { align: 'left' });
+    const back=list[list.length-1], left=back.x+back.w+8;
+    BurnsUIKit.title(ctx,'WORLDS',W-S.l-S.r<390?(W-S.r+left)/2:W/2,Math.max(26,S.t+21),24);
+    const sub = W<590?'Replay a world. Keep your collectibles.':'Replay any world. Your presents, ribbons and stickers stay.';
+    BurnsUI.text(ctx,sub,W/2,Math.max(S.t+51,54),BurnsUI.fitSize(ctx,sub,14,W-S.l-S.r-12,true),'#edf6ff',{ui:true});
+    for(const b of list){
+      const e=b.entry;if(!e) continue;
+      const y=b.y+(b._press>0?2:0), r=Math.min(23,b.h*.38),cx=b.x+11+r;
+      MottyTrail.badge(ctx,e.id,cx,y+b.h/2,r,false,false,false,e.home);
+      const tx=cx+r+12,tw=b.x+b.w-tx-10,nm=e.name.toUpperCase();
+      if(b.h>=38) BurnsUI.text(ctx,e.label+(e.home?' · THE ENDING':''),tx,y+b.h*.28,Math.min(12,b.h*.28),'#ffda82',{align:'left',stroke:false,ui:true});
+      BurnsUI.text(ctx,nm,tx,y+b.h*(b.h>=38 ? .65 : .52),BurnsUI.fitSize(ctx,nm,Math.min(18,b.h*.37),tw),'#fff',{align:'left',stroke:false});
     }
   },
   // the confirm page for a world that is part way through
@@ -21355,9 +21651,9 @@ const MottyWorlds = {
     l.focus = 0; return l;
   },
   drawSure(ctx, e) {
-    const W = Game.cssW, H = Game.cssH, S = BurnsUI.safe(), y = Math.max(S.t + 80, H * 0.27), nm = e.label + ' · ' + e.name.toUpperCase();
+    const W = Game.cssW, H = Game.cssH, S = BurnsUI.safe(), compact = H-S.t-S.b<305, y = compact ? S.t+57 : Math.max(S.t + 80, H * 0.27), nm = e.label + ' · ' + e.name.toUpperCase();
     BurnsUI.text(ctx, nm, W / 2, y, BurnsUI.fitSize(ctx, nm, 20, W - 60), '#ffd23a', {});
-    ['You are part way through this world.', 'It will start again from the beginning.', 'Presents, ribbons and stickers stay.'].forEach((l, i) => BurnsUI.text(ctx, l, W / 2, y + 36 + i * 26, i === 2 ? 15 : 17, i === 2 ? '#d8e4ff' : '#ffffff', { ui: true }));
+    ['You are part way through this world.', 'It will start again from the beginning.', 'Presents, ribbons and stickers stay.'].forEach((l, i) => BurnsUI.text(ctx, l, W / 2, y + (compact?27:36) + i * (compact?21:26), BurnsUI.fitSize(ctx,l,i===2 ? 15 : 17,W-S.l-S.r-24,true), i === 2 ? '#d8e4ff' : '#ffffff', { ui: true }));
   }
 };
 
@@ -21367,7 +21663,7 @@ const MottyWorlds = {
   BurnsApp.pauseItems = g => [['WORLDS', () => { g.pauseTab = 'worlds'; g.buildPause(); burnsSfx('map_open'); }]].concat(items(g));
   const pick = (g, e) => { if (MottyWorlds.inProgress(e)) { g.mottyWorldPick = e; g.pauseTab = 'worldsure'; g.buildPause(); } else MottyWorlds.go(e, g); };
   BurnsApp.pauseTabs = Object.assign(BurnsApp.pauseTabs || {}, {
-    worlds: { title: 'WORLDS', build: g => MottyWorlds.buttons(e => pick(g, e), () => { g.pauseTab = 'main'; g.buildPause(); }), draw: (ctx, g) => MottyWorlds.draw(ctx, g.pauseUI) },
+    worlds: { title: '', build: g => MottyWorlds.buttons(e => pick(g, e), () => { g.pauseTab = 'main'; g.buildPause(); }), draw: (ctx, g) => MottyWorlds.draw(ctx, g.pauseUI) },
     worldsure: { title: 'START AGAIN?', build: g => MottyWorlds.sureButtons(() => { g.pauseTab = 'worlds'; g.buildPause(); }, () => MottyWorlds.go(g.mottyWorldPick, g)), draw: (ctx, g) => { if (g.mottyWorldPick) MottyWorlds.drawSure(ctx, g.mottyWorldPick); } }
   });
 }
@@ -25014,6 +25310,108 @@ function mottyBird(m,kind,x,z,s,body,sideways=false) {
   m.pop();
 }
 
+/* ---- 51_motty_interiors.js ---- */
+/* Illustrations and weaving share the existing mipmapped prop atlas.
+   The frames are attached to the cutaway walls. They leave with the wall. */
+{
+  const weave = (key,field,ink,trim,light) => BURNS_ATLAS.addPattern(key,(c,rng)=>{
+    const square=(x,y,n,col)=>{
+      c.fillStyle=col;c.fillRect(x-n,y-n,n*2,n*2);
+    };
+    const diamond=(x,y,n,col)=>{
+      c.save();c.translate(x,y);c.rotate(Math.PI/4);square(0,0,n*.707,col);c.restore();
+    };
+    square(64,64,64,ink);
+    for(const [r,col] of [[60,trim],[58,field],[49,ink],[46,light],[44,field]])
+      square(64,64,r,col);
+    for(let j=0;j<4;j++){
+      for(let i=0;i<8;i++) diamond(18+i*13,10,4,i%2?light:trim);
+      c.translate(128,0);c.rotate(Math.PI/2);
+    }
+    for(let i=0;i<8;i++){
+      c.save();c.translate(64,64);c.rotate(i*Math.PI/4);
+      diamond(0,29,13,i%2?ink:trim);diamond(0,30,6,i%2?light:field);
+      c.restore();
+    }
+    for(const r of [24,20,14,8]) diamond(64,64,r,r===24?light:r===20?ink:r===14?trim:field);
+    for(let i=0;i<128;i+=2){
+      c.fillStyle='rgba(255,217,172,.11)';c.fillRect(i,0,1,128);
+      c.fillStyle='rgba(34,14,51,.12)';c.fillRect(0,i,128,1);
+    }
+  });
+  weave('hallBraid','#66509e','#402c67','#f7ab82','#ffdfaf');
+  weave('studioBraid','#a94a64','#782e4e','#f5ae83','#ffdfaf');
+  BURNS_ATLAS.addPattern('lakeEtching',(c,rng)=>{
+    const g=c.createLinearGradient(0,0,0,128);
+    g.addColorStop(0,'#4674a5');g.addColorStop(.5,'#ffc78f');g.addColorStop(.51,'#78baca');g.addColorStop(1,'#124e71');
+    c.fillStyle=g;c.fillRect(0,0,128,128);
+    c.fillStyle='#ffe9a0';c.beginPath();c.arc(82,35,14,0,TAU);c.fill();
+    for(let j=0;j<3;j++){
+      c.fillStyle=['#ae8196','#665580','#284865'][j];c.beginPath();c.moveTo(0,69);
+      for(let x=0;x<=128;x+=2)c.lineTo(x,46+j*7+Math.sin(.072*x+j*3)*7+Math.sin(.17*x)*3+rng()*3);
+      c.lineTo(128,69);c.fill();
+    }
+    for(let i=0;i<115;i++){
+      const x=rng()*128,y=69+rng()*59;
+      c.fillStyle=Math.abs(x-82)<13?'#ffce95':'#8ed1d6';c.fillRect(x,y,1+rng()*10,.5+rng());
+    }
+    c.fillStyle='#fffcdd';c.beginPath();c.moveTo(60,88);c.lineTo(60,42);c.lineTo(37,88);c.fill();
+    c.fillStyle='#d94842';c.beginPath();c.moveTo(64,88);c.lineTo(64,52);c.lineTo(77,88);c.fill();
+    c.fillStyle='#223451';c.beginPath();c.moveTo(33,92);c.lineTo(82,92);c.lineTo(74,101);c.lineTo(43,101);c.fill();
+    for(const s of [0,1])for(let j=0;j<8;j++){
+      const x=s*128+(s?-1:1)*rng()*24,h=24+rng()*71;
+      c.fillStyle=j%2?'#123952':'#1c5260';c.fillRect(x-1,123-h,2,h);
+      for(let k=0;k<5;k++){
+        const y=120-h+k*h*.14,w=h*(.08+k*.024);
+        c.beginPath();c.moveTo(x,y);c.lineTo(x-w,y+h*.42);c.lineTo(x+w,y+h*.42);c.fill();
+      }
+    }
+  });
+  BURNS_ATLAS.addPattern('nurseryPrint',c=>{
+    c.fillStyle='#f8e3bb';c.fillRect(0,0,128,128);
+    for(const [i,col] of ['#d65659','#fa994d','#ffe186','#5bb7a0','#456d99'].entries()){
+      c.lineWidth=9;c.strokeStyle=col;c.beginPath();c.arc(64,87,55-i*10,Math.PI,TAU);c.stroke();
+    }
+    c.fillStyle='#fffdf7';
+    for(const x of [22,106])for(let i=-1;i<=1;i++){
+      c.beginPath();c.arc(x+i*13,88+Math.abs(i)*6,13,0,TAU);c.fill();
+    }
+  });
+}
+
+const MottyRooms = {
+  rug(api,x,z,w,d,name,count) {
+    api.mesh(x,z,m=>{
+      const l=-w/2,r=w/2,y=.012,uv=BURNS_ATLAS.pattern(name);
+      m.color('#ffffff');
+      for(let i=0;i<count;i++) {
+        const a=-d/2+d*i/count, b=-d/2+d*(i+1)/count;
+        m.quadUV([r,y,b],[r,y,a],[l,y,a],[l,y,b],uv);
+      }
+      m.color('#ead0a0');
+      for(const side of [-1,1])for(let j=0;j<30;j++){
+        const a=l+w*(j+.12)/30,b=a+w*.018, z0=side*d/2,z1=z0+side*(.12+.03*Math.sin(j));
+        m.poly([[a,y,z0],[b,y,z0],[b,y,z1],[a,y,z1]],null,[0,-1,0]);
+      }
+      return {cols:[]};
+    });
+  },
+  // All measurements are local to the rear wall of the room.
+  panels(m,x,z,w,paint) {
+    m.color(paint);m.box(x,.46,z,w,.91,.03);
+    m.color('#ffeed5');m.box(x,.92,z+.025,w,.076,.09);
+    m.box(x,.09,z+.025,w,.17,.085);
+    const n=Math.ceil(w/1.17);
+    for(let i=0;i<=n;i++)m.box(x+(w-.07)*(i/n-.5),.52,z+.028,.055,.72,.045);
+  },
+  picture(m,x,z,w,h,key){
+    m.color('#67412e');m.box(x,1.93,z,w,h,.105);
+    m.color('#cc8c52');m.box(x,1.93,z+.06,w-.07,h-.07,.04);
+    m.color('#ffefce');m.box(x,1.93,z+.09,w-.13,h-.13,.03);
+    m.color('#ffffff');m.decal(x,1.93,z+.112,w-.31,h-.32,BURNS_ATLAS.pattern(key));
+  }
+};
+
 /* ---- 51_motty_scenery.js ---- */
 const MOTTY_WINTER_SKY = { zen: '#3f86e6', hor: '#d8ecff', fog: '#e4f0ff', fogD: 0.0042, fogH: 0.05, haze: 0.35, fogMax: 0.55, sun: [150, 42], sunCol: '#fff6e4', sunSize: 0.0022, moon: [30, -10], moonK: 0, stars: 0,
   mtnCol: '#a8bcdc', mtnH: 2.6, city: [0, 0], cityCol: '#000000', cityK: 0, sky: '#bcd4f8', gnd: '#dfe8f6', key: '#fff2de', keyK: 0.95, emB: 1.15, rim: '#ffffff',
@@ -28265,13 +28663,21 @@ const MottyKit = {
       if (!g.world.movers.includes(L.mv) || L.open === false) continue;
       const d = Math.hypot(L.x - p.x, L.z - p.z); if (d > 16) continue;
       const o = this.project(g, L.x, 1.55, L.z); if (!o) continue;
-      const a = clamp((16 - d) / 4, 0, 1), text = this.txt(L.text), size = clamp(22 - d * 0.5, 14, 20);
+      const a = clamp((16 - d) / 4, 0, 1), text = this.txt(L.text), size = clamp(18 - d * 0.35, 13, 17);
       ctx.save(); ctx.globalAlpha = a; ctx.font = `${size}px ${FONT_DISPLAY}`; const tw = ctx.measureText(text).width + 24;
-      if (typeof MottyNext !== 'undefined' && MottyNext.clear) { const q = MottyNext.clear(g, o.x, o.y, tw, size * 1.6); o.x = q[0]; o.y = q[1]; }   // a name never sits on the HUD pills
+      const q=MottyNext.clear(g,o.x,o.y,tw,size*1.6);
+      const displacement=Math.hypot(q[0]-o.x,q[1]-o.y);
+      if (displacement>60) {ctx.restore();continue;}
+      if (displacement>size) {
+        ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=2;
+        ctx.beginPath();ctx.moveTo(o.x,o.y);ctx.lineTo(q[0],q[1]);ctx.stroke();
+      }
+      o.x=q[0];o.y=q[1];
+      g.labelRects.push([o.x-tw/2,o.y-size*.8,o.x+tw/2,o.y+size*.8]);
       ctx.fillStyle = L.col; burnsRR(ctx, o.x - tw / 2, o.y - size * 0.8, tw, size * 1.6, size * 0.8); ctx.fill();
       ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; burnsRR(ctx, o.x - tw / 2, o.y - size * 0.8, tw, size * 1.6, size * 0.8); ctx.stroke();
       ctx.restore();
-      ctx.save(); ctx.globalAlpha = a; BurnsUI.text(ctx, text, o.x, o.y + 1, size, '#3a2410', { stroke: false }); ctx.restore();
+      ctx.save(); ctx.globalAlpha = a; BurnsUI.text(ctx, text, o.x, o.y + 1, size, '#fffaf0', { strokeCol:'rgba(29,16,55,.9)' }); ctx.restore();
     }
   },
   drawStop(ctx) {
@@ -28646,7 +29052,7 @@ BurnsBehaviors.register('mottyKitMount', {
   BurnsActor.prototype.draw = function (R) { adraw.call(this, R); if (this.kitTint && !(this.hurtT > 0)) this.ch.tint = this.kitTint; };
   // while a kit runs: no stick/buttons, no what-next arrow, and only the pause button of the HUD
   const drawOverlay = BurnsApp.drawOverlay, drawControls = BurnsApp.drawControls, hudButtons = BurnsApp.hudButtons, drawHUD = BurnsUI.drawHUD;
-  BurnsApp.drawOverlay = (g, ctx, fdt) => { if (g.mottyKit) { if (typeof MottyAlbum !== 'undefined' && MottyAlbum.capture) MottyAlbum.capture(g); MottyKit.draw(g, ctx, fdt); if (typeof MottyFP !== 'undefined' && MottyFP.draw) MottyFP.draw(g, ctx); MottyAssist.draw(g, ctx); } else { MottyKit.drawMarkers(g, ctx); if (drawOverlay) drawOverlay(g, ctx, fdt); } };
+  BurnsApp.drawOverlay = (g, ctx, fdt) => { if (g.mottyKit) { if (typeof MottyAlbum !== 'undefined' && MottyAlbum.capture) MottyAlbum.capture(g); MottyKit.draw(g, ctx, fdt); if (typeof MottyFP !== 'undefined' && MottyFP.draw) MottyFP.draw(g, ctx); MottyAssist.draw(g, ctx); } else if (drawOverlay) drawOverlay(g, ctx, fdt); };
   BurnsApp.drawControls = (ctx, g) => { if (!g.mottyKit && drawControls) drawControls(ctx, g); };
   BurnsApp.hudButtons = g => g.mottyKit ? [] : (hudButtons ? hudButtons(g) : []);
   BurnsUI.drawHUD = function (ctx, g, S) {
@@ -33995,6 +34401,7 @@ const MottyMini = {
       const by = q[1] + (lab ? 20 : 4) + Math.sin(t * (small ? 3 : 5)) * (small ? 3 : 6);
       draw(q[0], by, Math.PI / 2, k);
       if (lab) BurnsUI.text(ctx, lab, q[0], by - 34 * k, ls, mini ? '#e4efff' : '#ffffff', { ui: true });
+      g.labelRects.push([q[0]-bw/2, by-(lab?45:22), q[0]+bw/2, by+22]);
       out = [q[0], by];
     } else if (!P.on) {
       const a = P.a, m = 58, cx = W / 2, cyy = H / 2, rx = W / 2 - m, ry = H / 2 - m - 10;
@@ -34017,6 +34424,7 @@ const MottyMini = {
       }
       draw(ex, ey, a, k * (small ? 1 : 1 + Math.sin(t * 6) * 0.08));
       BurnsUI.text(ctx, Math.round(P.dist) + ' m', ex - Math.cos(a) * (mini ? 54 : 34) * k, ey - Math.sin(a) * (mini ? 54 : 34) * k, small ? 12 : 13, mini ? '#e4efff' : '#ffffff', { ui: true });
+      g.labelRects.push([ex-52,ey-48,ex+52,ey+48]);
       out = [ex, ey];
     }
     ctx.restore();
@@ -34043,6 +34451,14 @@ const MottyMini = {
     const at = main ? this.drawArrow(g, ctx, main, mainMini, false) : null;
     const at2 = second && !(main && Math.hypot(second.x - main.x, second.z - main.z) < 1) ? this.drawArrow(g, ctx, second, true, true, at) : null;
     g.mottyArrowAt = { main: at, second: at2 };
+    if (!g.modal) {
+      // Keep activity names off the player, particularly in the close camera.
+      const p=g.player, o=this._head || (this._head={});
+      if(g.R.project(p.x,p.y+p.h*p.ch.scale*.82,p.z,W,Game.cssH,o))
+        g.labelRects.push([o.x-22,o.y-23,o.x+22,o.y+33]);
+      if (typeof MottyKit !== 'undefined') MottyKit.drawMarkers(g,ctx);
+      this.nearby(g,ctx);
+    }
   };
   N.pills = function (g, ctx, story, main, mode, trk) {
     const S = BurnsUI.safe(), W = Game.cssW;
@@ -44071,9 +44487,16 @@ MOTTY_W3.buildHouse = function (api) {
   });
   // the mid wall (z = -6) between the back and front rooms: cut away while you are in a back room
   const mid = { gaps: [[-13, -10.6], [0, 2.2], [10, 12.4]], t: 0.18, col: C.hall, trimCol: C.trim };
+  MottyRooms.rug(api,1.1,-.9,3.4,9,'hallBraid',3);
   W.wallCols(api, Hs.x0, Hs.mid, Hs.x1, Hs.mid, mid);
   W.ownGroup(api, () => {
-    W.cutBack = api.cutaway({ x: 0, z: (Hs.z0 + Hs.mid) / 2, hx: (Hs.x1 - Hs.x0) / 2, hz: (Hs.mid - Hs.z0) / 2 + 0.1, y0: -1, y1: 6 }, m => { W.wallGeo(m, Hs.x0, Hs.mid, Hs.x1, Hs.mid, mid, 0, (Hs.z0 + Hs.mid) / 2); return { cols: [] }; });
+    W.cutBack = api.cutaway({ x: 0, z: (Hs.z0 + Hs.mid) / 2, hx: (Hs.x1 - Hs.x0) / 2, hz: (Hs.mid - Hs.z0) / 2 + 0.1, y0: -1, y1: 6 }, m => { W.wallGeo(m, Hs.x0, Hs.mid, Hs.x1, Hs.mid, mid, 0, (Hs.z0 + Hs.mid) / 2);
+      const z=(Hs.mid-Hs.z0)/2+.115;
+      MottyRooms.panels(m,-1.5,z,2.84,'#b3c2bc');
+      MottyRooms.panels(m,3.6,z,2.63,'#b3c2bc');
+      MottyRooms.picture(m,-1.52,z+.05,1.61,1.23,'nurseryPrint');
+      MottyRooms.picture(m,3.6,z+.05,1.86,1.27,'lakeEtching');
+      return { cols: [] }; });
   });
   // the front (south) wall with the front door, and the roof: cut away while you are anywhere in the house (or on
   // the back porch, where the roof would stand between you and the camera)
@@ -47423,7 +47846,7 @@ BurnsWorlds.register({
   bounds: [-80, -140, 300, 140],
   spawn: { x: MOTTY_W3.spawn.x, y: 0, z: MOTTY_W3.spawn.z, yaw: Math.PI },
   storyCam: { dist: 10.0 },
-  ground: { base: MOTTY_W3_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3 },
+  ground: { planks: [MOTTY_W3.rooms.living, MOTTY_W3.rooms.hall, MOTTY_W3.rooms.boys], base: MOTTY_W3_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3 },
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W3_MISSIONS,
   build(api, g) {
@@ -47840,8 +48263,15 @@ MOTTY_W4.buildHouse = function (api, g) {
   W.wall(api, Hs.xa, Hs.z0, Hs.xa, Hs.z1, { t: 0.18, col: C.living, gaps: [[-9.8, -7.4], [-18.8, -16.4]], trimCol: C.trim });
   // the mid wall (z -13) between the front rooms and the back rooms: cut away while you are in a back room
   const mid = { gaps: [[-40.2, -37.8], [-27.2, -24.8]], t: 0.18, col: C.living, trimCol: C.trim };
+  MottyRooms.rug(api,-26,-8.55,4.6,4.6,'studioBraid',1);
   W.wallCols(api, Hs.x0, Hs.mid, Hs.x1, Hs.mid, mid);
-  W.ownGroup(api, () => { W.cutHouseBack = api.cutaway({ x: (Hs.x0 + Hs.x1) / 2, z: (Hs.z0 + Hs.mid) / 2, hx: (Hs.x1 - Hs.x0) / 2, hz: (Hs.mid - Hs.z0) / 2 + 0.1, y0: -1, y1: 6 }, m => { W.wallGeo(m, Hs.x0, Hs.mid, Hs.x1, Hs.mid, mid, (Hs.x0 + Hs.x1) / 2, (Hs.z0 + Hs.mid) / 2); return { cols: [] }; }); });
+  W.ownGroup(api, () => { W.cutHouseBack = api.cutaway({ x: (Hs.x0 + Hs.x1) / 2, z: (Hs.z0 + Hs.mid) / 2, hx: (Hs.x1 - Hs.x0) / 2, hz: (Hs.mid - Hs.z0) / 2 + 0.1, y0: -1, y1: 6 }, m => { W.wallGeo(m, Hs.x0, Hs.mid, Hs.x1, Hs.mid, mid, (Hs.x0 + Hs.x1) / 2, (Hs.z0 + Hs.mid) / 2);
+      const z=(Hs.mid-Hs.z0)/2+.115;
+      for(const x of [2.4,9.6]){
+        MottyRooms.panels(m,x,z,4.59,'#987181');
+        MottyRooms.picture(m,x,z+.05,2.36,1.53,x>5?'lakeEtching':'nurseryPrint');
+      }
+      return { cols: [] }; }); });
   // Keep the activity rooms and their doorways under the shared exterior.
   const front = { gaps: [[FD.x - FD.w / 2, FD.x + FD.w / 2]] };
   W.wallCols(api, Hs.x0, Hs.z1, Hs.x1, Hs.z1, front);
@@ -50693,7 +51123,7 @@ BurnsWorlds.register({
   bounds: [-100, -140, 350, 140],
   spawn: { x: MOTTY_W4.spawn.x, y: 0, z: MOTTY_W4.spawn.z, yaw: Math.PI },
   storyCam: { dist: 10.0 },
-  ground: { ripples: true, base: MOTTY_W4_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3 },
+  ground: { planks: [MOTTY_W4.rooms.living, MOTTY_W4.rooms.study, MOTTY_W4.rooms.studio], ripples: true, base: MOTTY_W4_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3 },
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W4_MISSIONS,
   build(api, g) {
@@ -54647,7 +55077,7 @@ BurnsWorlds.register({
   bounds: [-120, -120, 340, 110],
   spawn: { x: MOTTY_W5.spawnLay.x, y: 0, z: MOTTY_W5.spawnLay.z, yaw: Math.PI },
   storyCam: { dist: 10.0 },
-  ground: { ripples: true, base: MOTTY_W5_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3, height: (x, z) => MOTTY_W5.height(x, z) },
+  ground: { planks: [MOTTY_W5.rooms.cabin, MOTTY_W5.rooms.shed], ripples: true, base: MOTTY_W5_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3, height: (x, z) => MOTTY_W5.height(x, z) },
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W5_MISSIONS,
   build(api, g) {
@@ -62044,7 +62474,7 @@ BurnsWorlds.register({
   bounds: [-150, -120, 160, 110],
   spawn: { x: MOTTY_W7.spawn.x, y: 0, z: MOTTY_W7.spawn.z, yaw: Math.PI },
   storyCam: { dist: 10.0 },
-  ground: { ripples: true, base: MOTTY_W7_GRASS, crack: 0, mottle: 0.12, res: 0.25, step: 3 },
+  ground: { planks: [MOTTY_W7.rooms.cls, MOTTY_W7.rooms.dress, MOTTY_W7.rooms.living], ripples: true, base: MOTTY_W7_GRASS, crack: 0, mottle: 0.12, res: 0.25, step: 3 },
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W7_MISSIONS,
   build(api, g) {
@@ -64680,43 +65110,8 @@ MOTTY_W8.drawStamp = function (ctx, g, Wd, Hd) {
 };
 // the opening's map: a dotted line round the world; the Count, a bat with a tiny sack, counting time zones
 MOTTY_W8.drawMap = function (ctx, g, Wd, Hd) {
-  const W = MOTTY_W8, M = W.mapCard; if (!M) return; M.t += g.lastFdt || 1 / 60;
-  const SA = BurnsUI.safe(), mw = Math.min(Wd - SA.l - SA.r - 40, 700), mh = Math.min(Hd - SA.t - 150, 250), x = Wd / 2 - mw / 2, y = SA.t + 14;
-  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 14; ctx.fillStyle = '#f2e6c8'; burnsRR(ctx, x, y, mw, mh, 14); ctx.fill(); ctx.shadowColor = 'transparent';
-  ctx.strokeStyle = '#a8865a'; ctx.lineWidth = 4; burnsRR(ctx, x + 4, y + 4, mw - 8, mh - 8, 11); ctx.stroke();
-  ctx.save(); ctx.beginPath(); burnsRR(ctx, x + 6, y + 6, mw - 12, mh - 12, 10); ctx.clip();
-  ctx.fillStyle = '#bfdcea'; ctx.fillRect(x, y, mw, mh);
-  const P = (u, v) => [x + mw * u, y + mh * v];
-  // the continents (soft blobs, our own drawing)
-  const land = (pts, col) => { ctx.fillStyle = col || '#c8d89a'; ctx.beginPath(); pts.forEach((q, i) => { const p = P(q[0], q[1]); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.closePath(); ctx.fill(); ctx.strokeStyle = '#8aa060'; ctx.lineWidth = 2; ctx.stroke(); };
-  land([[0.04, 0.18], [0.16, 0.1], [0.27, 0.14], [0.3, 0.3], [0.24, 0.42], [0.2, 0.5], [0.15, 0.42], [0.08, 0.36]]);   // north
-  land([[0.22, 0.55], [0.3, 0.52], [0.33, 0.66], [0.28, 0.86], [0.24, 0.84], [0.22, 0.68]]);                                // south
-  land([[0.44, 0.14], [0.56, 0.1], [0.62, 0.2], [0.58, 0.28], [0.48, 0.3], [0.44, 0.24]]);                                  // europe
-  land([[0.45, 0.36], [0.58, 0.34], [0.62, 0.5], [0.56, 0.74], [0.5, 0.72], [0.46, 0.52]]);                                 // africa
-  land([[0.6, 0.1], [0.86, 0.12], [0.94, 0.26], [0.86, 0.42], [0.74, 0.46], [0.64, 0.34]]);                                 // asia
-  land([[0.82, 0.62], [0.92, 0.6], [0.94, 0.72], [0.84, 0.74]]);                                                              // islands
-  // time zones (faint dashes); the date line in red when he reaches it
-  ctx.setLineDash([3, 5]); for (let i = 1; i < 12; i++) { ctx.strokeStyle = 'rgba(90,110,140,0.35)'; ctx.lineWidth = 1; const px = x + mw * i / 12; ctx.beginPath(); ctx.moveTo(px, y); ctx.lineTo(px, y + mh); ctx.stroke(); } ctx.setLineDash([]);
-  if (M.dateline) { ctx.strokeStyle = '#e8364a'; ctx.lineWidth = 3; ctx.setLineDash([8, 6]); ctx.beginPath(); ctx.moveTo(x + mw * 0.985, y); ctx.lineTo(x + mw * 0.985, y + mh); ctx.stroke(); ctx.setLineDash([]); BurnsUI.text(ctx, 'THE DATE LINE', x + mw * 0.9, y + mh - 14, 11, '#e8364a', { ui: true, stroke: false }); }
-  // the route: home → Lanternbend → Amberveld → Quito → Kringlevik (a dotted line drawing itself)
-  const R = [[0.24, 0.24, 'HOME'], [0.78, 0.3, 'LANTERNBEND'], [0.54, 0.56, 'AMBERVELD'], [0.27, 0.64, 'QUITO'], [0.52, 0.18, 'KRINGLEVIK']];
-  const k = clamp((M.t - 0.4) / 4.5, 0, 1) * (R.length - 1);
-  ctx.strokeStyle = '#c8323a'; ctx.lineWidth = 3; ctx.setLineDash([6, 6]); ctx.beginPath();
-  for (let i = 0; i <= Math.floor(k) && i < R.length; i++) { const p = P(R[i][0], R[i][1]); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }
-  if (k < R.length - 1) { const i = Math.floor(k), u = k - i, a = R[i], b = R[i + 1], p = P(lerp(a[0], b[0], u), lerp(a[1], b[1], u)); ctx.lineTo(p[0], p[1]); }
-  ctx.stroke(); ctx.setLineDash([]);
-  R.forEach((q, i) => { if (i > k + 0.01) return; const p = P(q[0], q[1]); ctx.fillStyle = i ? '#c8323a' : '#2a5ad8'; ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, TAU); ctx.fill(); BurnsUI.text(ctx, q[2], p[0], p[1] - 13, 11, '#3a2a1a', { ui: true, stroke: false }); });
-  // the bat with a tiny sack, flying east along the top, ahead of the line
-  const bu = clamp(0.3 + M.t * 0.08, 0, 0.97), bp = P(bu, 0.1 + Math.sin(M.t * 3) * 0.02);
-  ctx.save(); ctx.translate(bp[0], bp[1]); const f = Math.sin(M.t * 20) * 0.5;
-  ctx.fillStyle = '#3a2a4a'; ctx.beginPath(); ctx.ellipse(0, 0, 7, 8, 0, 0, TAU); ctx.fill();
-  for (const sd of [-1, 1]) { ctx.save(); ctx.rotate(sd * f); ctx.beginPath(); ctx.moveTo(sd * 4, -2); ctx.lineTo(sd * 20, -8); ctx.lineTo(sd * 16, 0); ctx.lineTo(sd * 12, -2); ctx.lineTo(sd * 8, 3); ctx.closePath(); ctx.fill(); ctx.restore(); }
-  ctx.fillStyle = '#18141e'; ctx.fillRect(-6, -3, 12, 3); ctx.fillStyle = '#b8885a'; ctx.beginPath(); ctx.arc(0, 13, 4.5, 0, TAU); ctx.fill();
-  ctx.restore();
-  ctx.restore();
-  ctx.restore();
-  // his line, in a bubble under the map (never on top of the route)
-  if (M.line) { ctx.save(); ctx.font = `17px ${FONT_DISPLAY}`; const tw = Math.min(mw - 40, ctx.measureText(M.line).width + 40); ctx.restore(); const bx = Wd / 2 - tw / 2, by = y + mh + 10; ctx.save(); ctx.fillStyle = 'rgba(30,16,44,0.88)'; burnsRR(ctx, bx, by, tw, 40, 16); ctx.fill(); ctx.strokeStyle = '#c21e34'; ctx.lineWidth = 2; burnsRR(ctx, bx, by, tw, 40, 16); ctx.stroke(); ctx.restore(); BurnsUI.text(ctx, W.villainShort() + ': ' + M.line, Wd / 2, by + 21, BurnsUI.fitSize(ctx, W.villainShort() + ': ' + M.line, 17, tw - 20), '#ffffff', { stroke: false }); }
+  const card = MOTTY_W8.mapCard;
+  if (card) MottyVoyage.draw(ctx, card, Wd, Hd, false);
 };
 // a postcard (smug; it gives away where he is going next)
 MOTTY_W8.drawPostcard = function (ctx, g, Wd, Hd) {
@@ -64833,6 +65228,163 @@ MOTTY_W8.lowArms = function (g, set) {
   if (!(A && A.R && MOTTY_W8.lowArmsOn(A.R))) { if (typeof MottyKitFP !== 'undefined' && MottyKitFP.pose === MOTTY_W8.lowArms) MottyKitFP.pose = null;
     set(Bn.UARM_R, -1.1, 0.12, -0.1); set(Bn.FARM_R, -0.8, 0.15, 0); set(Bn.UARM_L, -1.1, -0.12, 0.1); set(Bn.FARM_L, -0.8, -0.15, 0); return; }
   set(Bn.UARM_R, -0.42 + bob, 0.1, -0.3); set(Bn.FARM_R, -0.15, 0.1, 0); set(Bn.UARM_L, -0.42 - bob, -0.1, 0.3); set(Bn.FARM_L, -0.15, -0.1, 0);
+};
+
+/* ---- 60_motty_world8_da_atlas.js ---- */
+/* Brady's travel atlas. One illustration serves both trips. The north
+   Atlantic fills the frame for the journey home. Only the current card
+   owns a canvas, at most 1800 by 760. All text stays at screen resolution. */
+const MottyVoyage = {
+  ports: [[259,116,'HOME'],[781,190,'LANTERNBEND'],[557,250,'AMBERVELD'],[275,235,'QUITO'],[518,70,'KRINGLEVIK']],
+  land: [
+    'M29 89L46 68 63 66 56 56 110 47 139 56 155 46 191 50 205 68 188 76 207 90 221 86 219 68 240 83 250 74 276 95 258 101 282 107 256 126 244 130 236 151 227 157 232 177 223 175 214 155 188 157 185 174 201 185 212 176 228 175 221 189 239 197 246 209 269 215 264 224 240 218 223 208 214 194 170 180 149 155 162 177 154 176 127 136 127 108 110 98 109 81 85 79 76 89 59 83Z',
+    'M182 33L207 21 242 30 228 41 202 43Z M260 42L280 59 265 65 241 54 233 43Z M272 26L344 12 385 17 368 33 363 47 338 58 317 82 302 73 306 59 293 50Z',
+    'M261 221L286 208 309 214 313 224 335 228 342 242 368 249 357 266 345 272 339 302 322 310 310 334 290 352 284 370 297 388 275 381 264 342 271 287 254 267 246 244Z',
+    'M426 146L428 130 449 129 461 117 446 108 483 101 498 87 486 73 500 66 531 41 551 47 562 62 545 71 528 65 512 78 513 95 528 85 553 77 563 63 590 60 600 49 623 58 644 39 665 55 692 43 728 38 763 51 783 37 838 48 862 34 886 49 940 51 971 67 930 73 910 97 889 113 895 82 858 84 837 103 849 123 833 135 834 115 815 124 834 145 816 163 790 165 788 186 803 204 788 210 775 195 776 224 759 196 747 175 721 171 711 194 691 217 670 182 661 165 637 160 619 148 613 161 636 175 602 198 581 168 572 145 557 141 542 150 525 135 501 126 506 144 478 124 473 135 454 132 442 157 427 156Z',
+    'M412 69L426 65 435 73 425 80 410 78Z M438 109L447 83 455 87 460 106 452 113Z M431 97L437 94 437 109 425 108Z',
+    'M456 151L481 149 503 156 519 150 555 161 574 197 586 208 608 205 578 242 569 275 548 290 548 302 520 330 496 333 478 288 480 260 467 242 471 223 452 213 429 218 408 197 421 170Z M582 284L594 270 587 300 572 310Z',
+    'M863 151L874 143 881 119 890 125 884 149 864 158Z M815 216L831 208 842 227 817 241 802 224Z M761 217L780 238 793 242 790 250 775 248Z M847 248L885 252 898 266 875 262Z',
+    'M786 300L821 280 833 287 851 271 869 287 877 268 887 295 906 314 890 350 866 362 836 341 823 333 785 342Z M925 372L947 345 952 351 938 372 921 382Z'
+  ],
+  sheet(c,back) {
+    const rnd=mulberry32(818);
+    c.fillStyle=MottyEnamel.vertical(c,0,410,'#164879','#198ca1');c.fillRect(0,0,1000,410);
+    c.lineWidth=1.1;c.strokeStyle='rgba(151,222,218,.24)';c.beginPath();
+    for(let x=0;x<=1000;x+=1000/12){c.moveTo(x,0);c.quadraticCurveTo(x+(x-500)*.12,205,x,410);}
+    for(let y=36;y<410;y+=45){c.moveTo(0,y);c.quadraticCurveTo(500,y+(y-200)*.16,1000,y);}
+    c.stroke();
+    c.strokeStyle='rgba(156,241,231,.42)';c.lineWidth=1.5;c.beginPath();
+    for(let i=0;i<145;i++) {
+      const x=rnd()*1000,y=rnd()*410;
+      c.moveTo(x,y);for(let j=0;j<3;j++)c.quadraticCurveTo(x+j*6+3,y+3,x+j*6+6,y);
+    }
+    c.stroke();
+    const path=new Path2D(this.land.join(' '));
+    c.lineJoin='round';
+    for(const [color,width] of [['#206482',17],['#56bfb7',12],['#d6f3d7',6],['#f1bd78',3]]){
+      c.strokeStyle=color;c.lineWidth=width;c.stroke(path);
+    }
+    c.save();c.clip(path);
+    const field=c.createLinearGradient(0,25,0,350);
+    for(const [u,col] of [[0,'#f6edcb'],[.18,'#aac788'],[.34,'#7dad70'],[.47,'#eac273'],[.66,'#94b65f'],[1,'#eac590']]) field.addColorStop(u,col);
+    c.fillStyle=field;c.fillRect(0,0,1000,410);
+    for(let i=0;i<680;i++){
+      c.fillStyle=i%2?'rgba(255,247,180,.12)':'rgba(54,115,81,.10)';
+      c.beginPath();c.ellipse(rnd()*1000,rnd()*410,5+rnd()*26,2+rnd()*11,-.39,0,TAU);c.fill();
+    }
+    for(let i=0;i<550;i++){
+      const x=rnd()*1000,y=rnd()*305,h=3+rnd()*8;
+      if(y>150&&y<211)continue;
+      c.fillStyle=i%2?'#478b64':'#639856';
+      c.beginPath();c.moveTo(x,y);c.lineTo(x+h*.39,y-h);c.lineTo(x+h*.8,y);c.fill();
+    }
+    for(const [x,y,dx,dy,n] of [[123,87,5,8,9],[266,241,3,11,10],[477,117,9,-1,6],[682,146,10,-2,9],[507,77,7,-4,6],[517,246,5,8,5],[322,46,11,-3,4]]){
+      for(let j=0;j<n;j++){
+        const a=x+j*dx,b=y+j*dy+rnd()*8,h=12+rnd()*14;
+        c.fillStyle='#577c73';c.beginPath();c.moveTo(a-h*.7,b);c.lineTo(a,b-h);c.lineTo(a+h*.7,b);c.fill();
+        c.fillStyle='#9eaa83';c.beginPath();c.moveTo(a-h*.7,b);c.lineTo(a,b-h);c.lineTo(a,b);c.fill();
+        c.fillStyle='#fff9df';c.beginPath();c.moveTo(a-h*.29,b-h*.58);c.lineTo(a,b-h);c.lineTo(a+h*.29,b-h*.58);c.lineTo(a,b-h*.72);c.fill();
+      }
+    }
+    c.restore();
+    // Brass compass rose in the lower left.
+    c.save();c.translate(back?173:84,back?194:322);
+    c.strokeStyle='#ffe5a0';c.lineWidth=1.3;
+    for(const r of [21,25]){c.beginPath();c.arc(0,0,r,0,TAU);c.stroke();}
+    for(let i=0;i<8;i++){
+      c.rotate(TAU/8);const n=i%2?34:19;
+      for(const sign of [-1,1]){c.fillStyle=sign===1?'#ffdb88':'#fffbe3';c.beginPath();c.moveTo(0,-n);c.lineTo(6*sign,-4);c.lineTo(0,0);c.fill();}
+    }
+    c.restore();
+  },
+  traveller(c,back,t,u) {
+    c.save();c.lineJoin='round';c.strokeStyle='#432d4a';c.lineWidth=1.35;
+    const shape=(path,col)=>{c.fillStyle=col;const p=new Path2D(path);c.fill(p);c.stroke(p);};
+    if(!back) {
+      c.translate(0,-5+2*Math.sin(t*5));
+      for(const side of [-1,1]) {
+        c.save();c.scale(side,1);c.rotate(.36*Math.sin(t*13));
+        shape('M3 -4 Q14 -19 26 -7 Q19 -8 18 1 Q13 -3 11 5 Q6 3 5 8Z','#553365');
+        c.restore();
+      }
+      shape('M-3 5 C-17 20 11 20 4 6 L5 4Z','#c94546');
+      shape('M-8 -4 L-8 -14 L-3 -9 Q0 -10 3 -9 L8 -14 L8 -4 Q9 6 0 7 Q-9 6 -8 -4Z','#28203e');
+      c.fillStyle='#ffe59a'; for(const x of [-4,1])c.fillRect(x,-4,3,2);
+    }else if(u<.36){
+      c.rotate(.09*Math.sin(t*6));shape('M-18 -2 H17 L12 7 H-11Z','#ed4a45');
+      shape('M-9 -2 V-11 H9 V-2Z','#ffefbc');c.fillStyle='#285c79';c.fillRect(-6,-9,6,4);
+      c.fillStyle='#fff';c.fillRect(-12,1,26,1.5);
+    }else{
+      c.rotate(-.15+.25*Math.sin(t*2));
+      shape('M-22 0 Q-19 -4 -9 -4 L2 -17 H8 L1 -4 L13 -3 L18 -9 H21 L19 0 L21 9 H18 L13 3 L1 4 L8 17 H2 L-9 4 Q-19 4 -22 0Z','#fff1cd');
+      c.fillStyle='#ce3348';c.fillRect(13,-3,6,6);c.fillStyle='#263e5b';c.fillRect(-13,-2,3,4);
+    }
+    c.restore();
+  },
+  draw(c,m,W,H,back) {
+    const S=BurnsUI.safe(), room=W-S.l-S.r, narrow=room<470;
+    const topPad=back?Math.max(S.t,H*.064):S.t, bottomPad=back?Math.max(S.b,H*.064):S.b;
+    const w=Math.min(900,room-16), h=Math.min(H-topPad-bottomPad-(narrow?140:80),w*(narrow?.61:.407),380);
+    const x=S.l+(room-w)/2,y=topPad+Math.max(6,(H-topPad-bottomPad-h-(narrow?100:59))*.5);
+    const bx=back?110:0,by=back?12:0,bw=back?570:1000,bh=back?230:410;
+    const map=(a,b)=>[x+(a-bx)*w/bw,y+(b-by)*h/bh];
+    const d=Math.min(Game.dpr,2), px=Math.ceil(w*d),py=Math.ceil(h*d);
+    if(!m.canvas || m.canvas.width!==px || m.canvas.height!==py){
+      m.canvas=makeCanvas(px,py);
+      const g=m.canvas.getContext('2d');g.scale(px/bw,py/bh);g.translate(-bx,-by);
+      this.sheet(g,back);
+    }
+    c.save();
+    c.fillStyle='#182c50';burnsRR(c,x-4,y-4,w+8,h+11,15);c.fill();
+    c.strokeStyle='#ffda8c';c.lineWidth=2;c.stroke();
+    c.save();burnsRR(c,x,y,w,h,11);c.clip();
+    c.drawImage(m.canvas,x,y,w,h);
+    const route=back?[this.ports[4],this.ports[0]]:this.ports;
+    const u=clamp((m.t-.4)/(back?3.6:4.5),0,1),k=u*(route.length-1);
+    const pts=route.map(([a,b])=>map(a,b));
+    let head=pts[0];
+    c.beginPath();c.moveTo(...head);
+    for(let i=0;i<k;i++){
+      const [a,b]=pts[i],[f,g]=pts[i+1],t=Math.min(1,k-i),dx=f-a,dy=g-b;
+      const lift=h*(back?.21:[.16,.11,.095,.075][i]);
+      head=[a+dx*t,b+dy*t-2*lift*t*(1-t)];
+      c.quadraticCurveTo(a+dx*t/2,b+(dy/2-lift)*t,...head);
+    }
+    c.lineCap='round';c.lineJoin='round';c.strokeStyle='#fff3b5';c.lineWidth=narrow?3:5;c.stroke();
+    c.setLineDash([3,6]); c.strokeStyle=back?'#16358d':'#b72e3b';c.lineWidth=narrow?2:3;c.stroke();c.setLineDash([]);
+    if(m.dateline){
+      c.strokeStyle='#ffeabb';c.setLineDash([6,4]);c.beginPath();c.moveTo(x+w*.977,y);c.lineTo(x+w*.977,y+h);c.stroke();c.setLineDash([]);
+      BurnsUI.text(c,'THE DATE LINE',x+w*.96,y+h-14,narrow?9:12,'#ffefba',{align:'right',ui:true});
+    }
+    pts.forEach(([a,b],i)=>{
+      if(i>k+.02&&!back)return;
+      c.fillStyle=i===0?'#263e89':'#c62d49';c.strokeStyle='#fff7db';c.lineWidth=2;
+      c.beginPath();c.arc(a,b,narrow?4:5,0,TAU);c.fill();c.stroke();
+      const name=route[i][2],fs=narrow?9:12;
+      c.font=fs+'px '+FONT_DISPLAY;
+      const tw=c.measureText(name).width+12;
+      const cy=Math.max(y+fs/2+6,b+((back||i===2||i===3)?1:-1)*(narrow?16:20));
+      c.fillStyle='#182d54';burnsRR(c,a-tw*.5,cy-fs*.5-4,tw,fs+8,6);c.fill();
+      c.strokeStyle='#ffe299';c.lineWidth=1.4;c.stroke();
+      BurnsUI.text(c,name,a,cy+.6,fs,'#fff6db',{stroke:false});
+    });
+    if(!back||u<1) {
+      const t=m.t,p=back?head:map(clamp(220+87*t,220,938),Math.max((narrow ? 19 : 27)*410/h,42+8*Math.sin(3*t)));
+      c.save();c.translate(...p);c.scale(narrow?.65:.94,narrow?.65:.94);this.traveller(c,back,t,u);c.restore();
+    }
+    c.restore();
+    if(m.line) {
+      const line=back?m.line:MOTTY_W8.villainShort()+': '+m.line;
+      const tw=Math.min(w,room-(narrow?10:176)),fs=narrow?13:15;
+      c.font='600 '+fs+'px '+FONT_UI;
+      const lines=BurnsUI.wrap(c,line,tw-24),ch=lines.length*(fs+4)+14;
+      const top=y+h+13,mid=x+w/2;
+      c.fillStyle='#142447';burnsRR(c,mid-tw/2,top,tw,ch,12);c.fill();
+      c.strokeStyle=back?'#ffdd8d':'#ef8691';c.lineWidth=1.8;c.stroke();
+      lines.forEach((s,i)=>BurnsUI.text(c,s,mid,top+ch/2+(i-(lines.length-1)/2)*(fs+4),fs,'#fff5d7',{ui:true,stroke:false}));
+    }
+    c.restore();
+  }
 };
 
 /* ---- 60_motty_world8_e_quests.js ---- */
@@ -65281,6 +65833,7 @@ MOTTY_W8.sceneryStep = function (g, dt) {
 /* ---------------- per step ---------------- */
 MOTTY_W8.updateWorld = function (g, dt) {
   const W = MOTTY_W8, p = g.player, M = g.missions;
+  if (W.mapCard) W.mapCard.t += dt;
   if (W.galaAnim) W.galaAnim(g, dt);
   W.perf(g); W.labelStep(g); W.bubbleStep(g); if (W.turnStep) W.turnStep(g, dt); W.bikeStep(g, dt); if (W.rideStep) W.rideStep(g, dt); if (W.arriveSeq) W.arriveStep(g, dt); if (g.player && g.player.ch) g.player.ch.rim = (g.palA === MOTTY_W8_SKY.asia || g.palA === MOTTY_W8_SKY.latam) ? 1.0 : 0.5; /* (a warm rim on the night stops) */ W.lanternStep(g, dt); W.wearStep(g); W.syncMe(g); W.skyStep(g, dt); W.sceneryStep(g, dt);
   if (W.reflectStep) W.reflectStep(g);
@@ -69425,36 +69978,8 @@ MOTTY_W8H.batLandStep = function (g, dt) {
 
 /* ---------------- the map with the dotted line running back (2D, under the letterbox) ---------------- */
 MOTTY_W8H.drawMap = function (ctx, g, Wd, Hd) {
-  const H = MOTTY_W8H, M = H.mapCard; if (!M) return;
-  const SA = BurnsUI.safe(), mw = Math.min(Wd - SA.l - SA.r - 40, 700), mh = Math.min(Hd - SA.t - 150, 250), x = Wd / 2 - mw / 2, y = SA.t + 30;
-  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 14; ctx.fillStyle = '#f2e6c8'; burnsRR(ctx, x, y, mw, mh, 14); ctx.fill(); ctx.shadowColor = 'transparent';
-  ctx.strokeStyle = '#a8865a'; ctx.lineWidth = 4; burnsRR(ctx, x + 4, y + 4, mw - 8, mh - 8, 11); ctx.stroke();
-  ctx.save(); ctx.beginPath(); burnsRR(ctx, x + 6, y + 6, mw - 12, mh - 12, 10); ctx.clip();
-  ctx.fillStyle = '#bfdcea'; ctx.fillRect(x, y, mw, mh);
-  const P = (u, v) => [x + mw * u, y + mh * v];
-  const land = pts => { ctx.fillStyle = '#c8d89a'; ctx.beginPath(); pts.forEach((q, i) => { const p = P(q[0], q[1]); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.closePath(); ctx.fill(); ctx.strokeStyle = '#8aa060'; ctx.lineWidth = 2; ctx.stroke(); };
-  land([[0.04, 0.18], [0.16, 0.1], [0.27, 0.14], [0.3, 0.3], [0.24, 0.42], [0.2, 0.5], [0.15, 0.42], [0.08, 0.36]]);
-  land([[0.22, 0.55], [0.3, 0.52], [0.33, 0.66], [0.28, 0.86], [0.24, 0.84], [0.22, 0.68]]);
-  land([[0.44, 0.14], [0.56, 0.1], [0.62, 0.2], [0.58, 0.28], [0.48, 0.3], [0.44, 0.24]]);
-  land([[0.45, 0.36], [0.58, 0.34], [0.62, 0.5], [0.56, 0.74], [0.5, 0.72], [0.46, 0.52]]);
-  land([[0.6, 0.1], [0.86, 0.12], [0.94, 0.26], [0.86, 0.42], [0.74, 0.46], [0.64, 0.34]]);
-  // the old route, faint; the way back, a dotted line drawing itself: Kringlevik, over the sea, home
-  ctx.strokeStyle = 'rgba(200,50,58,0.25)'; ctx.lineWidth = 2; ctx.setLineDash([4, 6]); ctx.beginPath(); [[0.24, 0.24], [0.78, 0.3], [0.54, 0.56], [0.27, 0.64], [0.52, 0.18]].forEach((q, i) => { const p = P(q[0], q[1]); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.stroke(); ctx.setLineDash([]);
-  const R = [[0.52, 0.18], [0.44, 0.2], [0.36, 0.17], [0.3, 0.2], [0.24, 0.24]], k = clamp((M.t - 0.4) / 3.6, 0, 1) * (R.length - 1);
-  ctx.strokeStyle = '#2a5ad8'; ctx.lineWidth = 3.5; ctx.setLineDash([7, 6]); ctx.beginPath();
-  for (let i = 0; i <= Math.floor(k) && i < R.length; i++) { const p = P(R[i][0], R[i][1]); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }
-  let head = P(R[0][0], R[0][1]);
-  if (k < R.length - 1) { const i = Math.floor(k), u = k - i, a = R[i], b = R[i + 1]; head = P(lerp(a[0], b[0], u), lerp(a[1], b[1], u)); ctx.lineTo(head[0], head[1]); } else head = P(R[R.length - 1][0], R[R.length - 1][1]);
-  ctx.stroke(); ctx.setLineDash([]);
-  for (const [q, name, col] of [[R[0], 'KRINGLEVIK', '#c8323a'], [R[R.length - 1], 'HOME', '#2a5ad8']]) { const p = P(q[0], q[1]); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(p[0], p[1], 6, 0, TAU); ctx.fill(); BurnsUI.text(ctx, name, p[0], p[1] - 15, 12, '#3a2a1a', { ui: true, stroke: false }); }
-  // a little boat, then a little plane, at the head of the line
-  ctx.save(); ctx.translate(head[0], head[1]);
-  if (k < 1.6) { ctx.fillStyle = '#c8323a'; ctx.beginPath(); ctx.moveTo(-11, 0); ctx.lineTo(11, 0); ctx.lineTo(7, 6); ctx.lineTo(-7, 6); ctx.closePath(); ctx.fill(); ctx.fillStyle = '#ffffff'; ctx.fillRect(-3, -7, 7, 7); }
-  else { ctx.rotate(Math.PI); ctx.fillStyle = '#5a6a8a'; ctx.beginPath(); ctx.ellipse(0, 0, 13, 3.5, 0, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.moveTo(-3, 0); ctx.lineTo(3, -11); ctx.lineTo(6, -11); ctx.lineTo(4, 0); ctx.lineTo(6, 11); ctx.lineTo(3, 11); ctx.closePath(); ctx.fill(); }
-  ctx.restore();
-  ctx.restore();
-  ctx.restore();
-  if (M.line) { ctx.save(); ctx.font = `17px ${FONT_DISPLAY}`; const tw = Math.min(mw - 20, ctx.measureText(M.line).width + 40); ctx.restore(); const bx = Wd / 2 - tw / 2, by = y + mh + 10; ctx.save(); ctx.fillStyle = 'rgba(16,24,60,0.86)'; burnsRR(ctx, bx, by, tw, 40, 16); ctx.fill(); ctx.strokeStyle = '#ffd23a'; ctx.lineWidth = 2; burnsRR(ctx, bx, by, tw, 40, 16); ctx.stroke(); ctx.restore(); BurnsUI.text(ctx, M.line, Wd / 2, by + 21, BurnsUI.fitSize(ctx, M.line, 16, tw - 20), '#ffffff', { stroke: false }); }
+  const card = MOTTY_W8H.mapCard;
+  if (card) MottyVoyage.draw(ctx, card, Wd, Hd, true);
 };
 // the gift box's snoring, in a bubble beside the box (it is a box: it has no face to show)
 MOTTY_W8H.drawSnore = function (ctx, g) {
