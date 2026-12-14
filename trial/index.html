@@ -4315,15 +4315,23 @@ const BURNS_GLSL_POSTVS = `attribute vec2 aPos; varying vec2 vUV; void main(){ v
 const BURNS_GLSL_MESHFS = `precision highp float;
 varying vec3 vW; varying vec3 vN; varying vec4 vC; varying vec2 vT; varying float vG;
 uniform sampler2D uTex;
-uniform float uAlphaK;
+uniform float uAlphaK; uniform sampler2D uSurface;
 ${BURNS_GLSL_LIGHT}
 void main(){
   vec4 t = texture2D(uTex, vT);
   vec3 alb = bLin(vC.rgb * (1.0 - t.a) + t.rgb);
   vec3 n = normalize(vN);
 #ifdef BUMP
-  vec3 nb = bBump(n, vW, dot(t.rgb, vec3(0.3, 0.59, 0.11)), 0.004);
-  n = t.a > 0.02 ? nb : n;
+  // Stationary matte surfaces only. Keep lettering, luminous windows and polished metal clean.
+  vec2 plane = abs(n.y) > 0.7 ? vW.xz : vec2(abs(n.x) > 0.7 ? vW.z : vW.x, vW.y);
+  vec3 surface = texture2D(uSurface, plane * 0.25).rgb - 0.5;
+  float wood = smoothstep(0.07,0.23,vC.r-vC.b) * smoothstep(0.025,0.11,vC.g-vC.b);
+  float leaf = smoothstep(0.04,0.18,vC.g-max(vC.r,vC.b));
+  float mat = mix(mix(surface.b * 0.19, surface.g * 0.74, wood), surface.r * 0.5, leaf);
+  float k = (1.0 - smoothstep(8.0,35.0,distance(vW,uCam))) * (1.0 - step(0.5,vG)) * (1.0 - step(0.02,t.a + vC.a));
+  alb *= 1.0 + mat * k;
+  vec3 nb = bBump(n, vW, dot(t.rgb, vec3(0.3, 0.59, 0.11)) + mat * k, 0.004);
+  n = t.a > 0.02 || k > 0.0 ? nb : n;
 #endif
   float e = vC.a;
   float sh = mix(bShadow(vW, n), 1.0, step(0.6, e));
@@ -4601,7 +4609,7 @@ void main(){ vW = aPos; vN = aNrm; vP = (aPos.xz - uPaintXf.xy) * uPaintXf.zw; g
 varying vec3 vW; varying vec3 vN; varying vec2 vP;
 uniform sampler2D uPaint, uDet;
 uniform vec4 uDetK;
-uniform vec3 uGround; uniform float uWinter;
+uniform vec3 uGround; uniform float uWinter, uWater; uniform sampler2D uSurface;
 ${BURNS_GLSL_LIGHT}
 void main(){
   vec3 n = normalize(vN);
@@ -4609,6 +4617,10 @@ void main(){
   vec3 alb = uGround * (1.0 - p.a) + p.rgb;
   float dist = length(vW - uCam);
   float fade = clamp(1.5 - dist / 55.0, 0.0, 1.0);
+  // Use the original paint for material boundaries so cast shadows and markings survive.
+  float grass = smoothstep(0.025, 0.13, min(alb.g - alb.r, alb.g - alb.b));
+  float warm = smoothstep(0.08, 0.22, alb.r - alb.b);
+  float lake = uWater > 0.5 ? smoothstep(0.12, 0.26, min(alb.b - alb.r, alb.g - alb.r)) : 0.0;
   // natural ground: low-frequency warp breaks the crack grid, patches of smooth drifted dust vs. cracked crust,
   // brightness/colour mottling at two scales, a second crack scale, and fine grit + specks (MOOP) up close
   vec4 m1 = texture2D(uDet, vW.xz * 0.0071 + vec2(0.13, 0.71));
@@ -4617,7 +4629,8 @@ void main(){
   vec4 d1 = texture2D(uDet, vW.xz * uDetK.x + wv);
   vec4 d2 = texture2D(uDet, vW.xz * uDetK.z);
   vec4 d3 = texture2D(uDet, vW.xz * uDetK.x * 0.21 + 0.37 + wv * 0.4);
-  vec4 d4 = texture2D(uDet, vW.xz * uDetK.x * 2.7 + wv.yx * 1.3 + 0.21);
+  vec4 d4 = vec4(0.0);
+  if (uDetK.y > 0.0) d4 = texture2D(uDet, vW.xz * uDetK.x * 2.7 + wv.yx * 1.3 + 0.21);
   float far = clamp((dist - 28.0) / 80.0, 0.0, 1.0);
   float crust = smoothstep(0.26, 0.62, m2.g * 0.65 + m1.g * 0.35);   // 0 = drifted smooth dust, 1 = cracked crust
   float ck = mix(d1.r * fade, d3.r * 0.55, far) * mix(0.25, 1.0, crust) + d4.r * 0.35 * fade * crust;
@@ -4626,9 +4639,29 @@ void main(){
   alb *= mix(0.9, 1.07, m2.g) * mix(0.96, 1.03, m1.g);
   alb = mix(alb, alb * vec3(1.06, 1.03, 0.97), (1.0 - crust) * 0.6);   // dust drifts read paler and warmer
   alb *= 0.95 + d1.b * 0.1 * fade;
-  vec4 g1 = texture2D(uDet, vW.xz * 1.9 + 0.43);
+  vec4 g1 = vec4(0.5);
+  if (uWinter > 0.5 || uDetK.y > 0.0) g1 = texture2D(uDet, vW.xz * 1.9 + 0.43);
   float near = 1.0 - smoothstep(6.0, 20.0, dist);
   alb *= 1.0 - (step(0.988, g1.b) * 0.4 + (g1.b - 0.5) * 0.06) * near * uDetK.y * 3.0;
+  float relief = 0.0;
+  if (uWinter < 0.5 && uDetK.y == 0.0) {
+    vec3 tile = texture2D(uSurface, vW.xz * 0.25 + 0.048 * d1.gg).rgb - 0.5;
+    float meadow = clamp(0.55 * d3.g + 0.3 * d1.g + 0.15 * m2.g, 0.0, 1.0);
+    vec3 turf = mix(vec3(0.67,0.79,0.91), vec3(1.04,1.0,0.94), smoothstep(0.21,0.8,meadow));
+    alb *= mix(vec3(1.0), turf, grass);
+    float grit = tile.b * 0.19 + (d1.g - 0.5) * 0.15;
+    relief = mix(grit, tile.r * 0.52 + (d1.g - 0.5) * 0.21, grass) * (1.0 - lake);
+    alb *= 1.0 + relief * fade;
+    alb += vec3(0.07,0.045,0.012) * grass * smoothstep(0.11,0.37,tile.r) * fade;
+    alb *= 1.0 + warm * (d3.g - 0.5) * 0.2;
+    if (uWater > 0.5) {
+      vec2 uv = vW.xz * vec2(0.038,0.24);
+      float wave = texture2D(uDet, uv + vec2(0.022,-0.045) * uTime + 0.04 * d1.gg).g;
+      float crest = smoothstep(0.69,0.87,wave + 0.23 * (d1.g - 0.5));
+      alb = mix(alb, alb * vec3(0.76,0.96,1.05) + vec3(0.09,0.13,0.12) * wave + crest * 0.23, lake);
+      relief += wave * lake * 0.56;
+    }
+  }
   // The two lake-house maps share a shoreline. Mipmapped detail stays anchored
   // to the ground, including the 150 m looping stretch of the sled run.
   float ice = 0.0, snow = 0.0, frost = 0.0;
@@ -4640,8 +4673,8 @@ void main(){
     vec4 floe = texture2D(uDet, q + drift.gg * 0.011);
     vec4 crystal = texture2D(uDet, q * 4.0 + 0.312);
     float ridge = smoothstep(0.22, 0.78, drift.g + (crystal.g - 0.5) * 0.33);
-    float powder = clamp(0.63 * ridge + 0.37 * crystal.b, 0.0, 1.0);
-    alb *= mix(vec3(1.0), mix(vec3(0.71,0.8,0.94),vec3(1.02,1.025,1.0),powder), snow * fade);
+    float powder = clamp(0.55 * ridge + 0.27 * crystal.b + 0.18 * d3.g, 0.0, 1.0);
+    alb *= mix(vec3(1.0), mix(vec3(0.63,0.76,0.94),vec3(1.02,1.025,1.0),powder), snow * fade);
     frost = smoothstep(0.55, 0.86, floe.g + 0.19 * (drift.g - 0.5));
     float veins = (floe.r * smoothstep(0.31, 0.66, drift.g) * 0.34 + crystal.r * frost * 0.12) * fade;
     // Offset the deeper fissures beneath the frosted surface using the existing coarse detail.
@@ -4656,10 +4689,10 @@ void main(){
   alb = bLin(alb);
 #ifdef BUMP
   float hgt = mix(d1.a, d3.a, far) * mix(0.35, 1.0, crust) + d4.a * 0.3 * crust + (g1.b - 0.5) * 0.15 * near;
-  n = bBump(n, vW, hgt, mix(0.012, 0.045, far) * (1.0 - smoothstep(70.0, 170.0, dist)) * step(0.001, uDetK.y));
+  n = bBump(n, vW, uDetK.y > 0.0 ? hgt : relief, uDetK.y > 0.0 ? mix(0.012, 0.045, far) * (1.0 - smoothstep(70.0, 170.0, dist)) : 0.021 * fade);
 #endif
   float sh = bShadow(vW, n);
-  vec3 c = bShade(alb, n, vW, 0.05 + ice * (0.72 - frost * 0.36), 0.0, sh);
+  vec3 c = bShade(alb, n, vW, 0.05 + lake * 0.48 + ice * (0.72 - frost * 0.36), 0.0, sh);
   float glint = smoothstep(0.74, 0.94, g1.b) * near;
   c += snow * (vec3(0.016, 0.031, 0.067) * (1.0 - sh * 0.6) + uKeyC * glint * sh * 0.46);
   if (ice > 0.0) {
@@ -5308,6 +5341,10 @@ class BurnsRenderer {
     if (u.uLookRim) gl.uniform2f(u.uLookRim, K.rim, K.skinGlow);
     if (u.uHaze) { const H = K.haze; gl.uniform4f(u.uHaze, H.start, 1 / Math.max(1, H.end - H.start), H.k, H.y); }
     if (u.uHazeC) gl.uniform3fv(u.uHazeC, L.haze || [0, 0, 0]);
+    if (u.uSurface) {
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(BurnsWorld.surfaceTile()));
+      gl.uniform1i(u.uSurface, 6); gl.activeTexture(gl.TEXTURE0);
+    }
     if (u.uLm) {
       const lm = world && world.lightmap;
       if (lm) gl.uniform4f(u.uLm, lm.x0, lm.z0, 1 / lm.w, 1 / lm.d); else gl.uniform4f(u.uLm, 0, 0, 0, 0);
@@ -5449,6 +5486,7 @@ class BurnsRenderer {
     gl.uniform4f(u.uDetK, G.crackScale, G.crackK, G.mottleScale, G.mottleK);
     gl.uniform3fv(u.uGround, G.base);
     gl.uniform1f(u.uWinter, G.winter ? 1 : 0);
+    gl.uniform1f(u.uWater, world && world.def.ground && world.def.ground.ripples ? 1 : 0);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(G.paintT)); gl.uniform1i(u.uPaint, 2);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, BurnsGL.tex(G.detT)); gl.uniform1i(u.uDet, 3);
     gl.activeTexture(gl.TEXTURE0);
@@ -5469,6 +5507,7 @@ class BurnsRenderer {
       gl.useProgram(p.p); gl.uniformMatrix4fv(p.u.uLVP, false, this.LVP);
       const c0 = this.shCenter, R = this.shR + 10;   // tight: only chunks that can shadow the visible circle
       for (const c of chunks) {
+        if (c.horizon) continue;
         const b = c.bounds;
         const dx = Math.max(b[0] - c0[0], 0, c0[0] - b[3]), dz = Math.max(b[2] - c0[2], 0, c0[2] - b[5]);
         if (dx * dx + dz * dz > R * R) continue;
@@ -11042,6 +11081,39 @@ class BurnsWorld {
     x.fillStyle = 'rgba(30,24,40,0.85)';
     for (const col of this.col.statics) { if (col.hidden || col.camPass || (col.y1 - col.y0) < 0.8) continue; const px = (S - w * sc) / 2 + (col.x - B.x0) * sc, pz = (S - d * sc) / 2 + (col.z - B.z0) * sc; x.fillRect(px - col.ex * sc, pz - col.ez * sc, Math.max(1, col.ex * 2 * sc), Math.max(1, col.ez * 2 * sc)); }
     return { canvas: c, S, sc, ox: (S - w * sc) / 2 - B.x0 * sc, oz: (S - d * sc) / 2 - B.z0 * sc };
+  }
+  // One repeatable 4 m tile, shared by every chapter. Red stores little fans
+  // of grass, green stores staggered oak boards, blue stores aggregate.
+  static surfaceTile() {
+    if (this._surface) return this._surface;
+    const N = 256, tile = makeCanvas(N, N), ctx = tile.getContext('2d'), random = mulberry32(751);
+    ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, N, N);
+    for (let i = 0; i < 1900; i++) {
+      const x = random() * N, y = random() * N, h = 2 + random() * 6;
+      const lean = 2 * Math.sin(x * TAU / N + Math.cos(y * TAU / N));
+      ctx.fillStyle = i % 3 ? '#398080' : '#ff8080';
+      for (let k = -1; k <= 1; k++) {
+        const u = x + k * 2 + lean, v = y - h + Math.abs(k);
+        const dx = x < 5 ? N : x > N - 5 ? -N : 0;
+        ctx.beginPath();
+        for (let a = 0; a <= (dx ? 1 : 0); a++) for (let b = 0; b <= (y < 8 ? 1 : 0); b++) {
+          ctx.moveTo(x + a * dx, y + b * N); ctx.lineTo(u + a * dx, v + b * N);
+          ctx.lineTo(x + a * dx + 1.65, y + b * N);
+        }
+        ctx.fill();
+      }
+    }
+    const img = ctx.getImageData(0, 0, N, N), d = img.data;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const i = (y * N + x) * 4, row = y >> 4, u = (x + row * 47) % 128;
+      const bend = Math.sin(x * TAU / N * 2 + row) + 0.6 * Math.sin(x * TAU / N * 3 + y * 0.3);
+      const grain = Math.sin(y * 2.1 + bend * 2) * 19 + Math.sin(y * 0.71 + bend) * 15;
+      const joint = Math.min(y % 16, u);
+      d[i + 1] = joint === 0 ? 29 : joint === 1 ? 178 : 128 + grain + 16 * Math.sin(row * 31 + Math.floor((x + row * 47) / 128) * Math.PI);
+      d[i + 2] = 45 + random() * 164 + 25 * Math.sin(0.6 * x + Math.sin(y * 0.4));
+    }
+    ctx.putImageData(img, 0, 0);
+    return (this._surface = { src: tile, opts: { repeat: true, mips: true, aniso: 2 } });
   }
   static detailTexture() {
     if (BurnsWorld._det) return BurnsWorld._det;
@@ -25111,13 +25183,130 @@ for (const [name, L] of MOTTY_FAN_LOOKS) {
 }
 
 /* ---------------- toy scenery: trees, barns ---------------- */
+// Two overlapping wooded ridges beyond the playable area, batched with
+// static scenery. A separate seed keeps all mission and crowd rolls intact.
+function mottyWoodland(api, near, far, height) {
+  const B = api.world.bounds, seed = api.world.id, count = 256;
+  const cx = (B.x0 + B.x1) / 2, cz = (B.z0 + B.z1) / 2;
+  // Keep the horizon out of nearby cells so their bounds stay small.
+  const skyline = new api.M(count * 6);
+  api.mesh(cx, cz, m => {
+    for (let layer = 1; layer >= 0; layer--) {
+      const rgb = burnsRGB(layer ? far : near), phase = seed + layer * 13;
+      m.grid(count, 3, true, (i, j, o) => {
+        const a = TAU * i / count, x = Math.sin(a), z = Math.cos(a);
+        const wave = Math.sin(5 * a + phase) + 0.45 * Math.cos(13 * a - phase);
+        const leaf = BurnsM.hash(197 * i + phase);
+        const radius = 1.14 + 0.23 * layer + 0.035 * wave - 0.05 * (2 - j);
+        // Rounded rectangle, outside the corners even at the shortest radius.
+        const scale = radius / Math.pow(x ** 8 + z ** 8, 0.125);
+        o.p[0] = x * ((B.x1 - B.x0) / 2 + 22) * scale;
+        o.p[2] = z * ((B.z1 - B.z0) / 2 + 22) * scale;
+        o.p[1] = j === 0 ? -9 : height * (0.55 + layer * 0.66 + wave * 0.21 + leaf * 0.17) * (j === 1 ? 0.63 : 1);
+        o.n[0] = -x * 0.6; o.n[1] = 0.8; o.n[2] = -z * 0.6;
+        o.col = rgb.map(v => v * (0.68 + j * 0.13 + leaf * 0.045));
+      });
+    }
+  }, { noAO: true, mesh: skyline });
+  const chunk = skyline.geo();
+  chunk.horizon = true;
+  api.world.chunks.push(chunk);
+}
+
+// These stripes used to be narrower than a single ground-paint texel.
+// Bake them as flat quads with clear gaps for pedestrians and no collision.
+function mottyLane(api, road, crossings, period = 6) {
+  const { x0, x1, z, w } = road, center = (x0 + x1) / 2;
+  api.mesh(center, z, m => {
+    const strip = (a, b, v, width, colour) => {
+      const x = a - center, end = b - center;
+      m.color(colour);
+      m.poly([[x,0.012,v], [x,0.012,v+width], [end,0.012,v+width], [end,0.012,v]], null, [x,-1,v]);
+    };
+    for (let x = x0; x < x1; x += period) {
+      const right = Math.min(x1, x + period * 0.5);
+      if (crossings.some(c => x < c + 3.5 && right > c - 3.5)) continue;
+      strip(x, right, -0.103, 0.206, '#f6c74e');
+    }
+    for (const side of [-1, 1]) {
+      const edge = side * (w * 0.5 - 0.24);
+      strip(x0, x1, edge - 0.052, 0.104, '#eee7d8');
+      for (let x = x0 + 6; x < x1 - 1; x += 18) {
+        if (crossings.some(c => Math.abs(x - c) < 4)) continue;
+        for (let j = 0; j < 6; j++) strip(x + j * 0.14, x + j * 0.14 + 0.08, edge - side * 0.29 - 0.16, 0.32, '#394352');
+      }
+    }
+  }, { noAO: true });
+}
+
+// Stagger the joints and bevels in the ground paint. This is generated at
+// scene build time, under rugs and light pools, with no extra floor meshes.
+function mottyBoards(rect, room, base, edge, step = 0.5, vertical = false) {
+  const { x0, x1, z0, z1 } = room;
+  const span = vertical ? z1 - z0 : x1 - x0, width = vertical ? x1 - x0 : z1 - z0;
+  const draw = (u, v, a, b, col, opacity) => vertical
+    ? rect(x0 + v, z0 + u, x0 + b, z0 + a, col, opacity)
+    : rect(x0 + u, z0 + v, x0 + a, z0 + b, col, opacity);
+  rect(x0, z0, x1, z1, base);
+  for (let i = 0; i * step < width; i++) {
+    const v = i * step, end = Math.min(width, v + step);
+    for (let u = -(i * 1.7 % 4); u < span; u += 4) {
+      const a = Math.max(0, u), b = Math.min(span, u + 4);
+      const tone = Math.sin(37 * i + u);
+      draw(a, v, b, end, tone < 0 ? edge : '#fff2ce', 0.18 * Math.abs(tone));
+      if (u > 0) draw(a, v, Math.min(b, a + 0.1), end, edge, 0.76);
+    }
+    draw(0, v, span, Math.min(end, v + 0.13), edge, 0.86);
+    draw(0, Math.max(v, end - 0.08), span, end, '#fff5da', 0.3);
+  }
+}
+
+// Build foliage once per prototype. Pin both poles, vary the silhouette and
+// bake cooler inner leaves and sunlit tips into the existing vertex colours.
+function mottyCanopy(m, x, y, z, rx, ry = rx, rz = rx) {
+  const seg = m.lo ? 7 : 11, rows = m.lo ? 5 : 7;
+  const c = m.c, seed = x * 3.17 + z * 1.61 + y;
+  m.grid(seg, rows + 1, true, (i, j, o) => {
+    const a = TAU * (i + (j % 2) * 0.32) / seg, b = Math.PI * j / rows;
+    const h = Math.cos(b), w = Math.sin(b), dx = Math.sin(a), dz = Math.cos(a);
+    const curl = Math.sin(a * 3 + seed + b) * 0.65 + Math.cos(5 * a - b * 4) * 0.35;
+    const fan = w * (1 + curl * 0.19 - h * 0.08);
+    o.p[0] = x + rx * dx * fan;
+    o.p[1] = y + ry * (h + w * curl * 0.14);
+    o.p[2] = z + rz * dz * fan;
+    const tilt = b + w * curl * 0.45;
+    o.n[0] = dx * Math.sin(tilt); o.n[1] = Math.cos(tilt); o.n[2] = dz * Math.sin(tilt);
+    const light = 0.88 + 0.16 * h + 0.12 * curl * w;
+    o.col = [Math.min(255, c[0] * light), Math.min(255, c[1] * (light + 0.03)),
+      Math.min(255, c[2] * (0.9 - h * 0.04 + curl * w * 0.075))];
+  });
+}
+
+// Stagger the boughs so the trunk is visible between drooping tips.
+function mottyEvergreen(m, s, colour) {
+  const n = m.lo ? 8 : 12, c = burnsRGB(colour);
+  for (let k = 0; k < 4; k++) {
+    const r = (1.77 - 0.36 * k) * s;
+    m.grid(n, 3, true, (i, j, o) => {
+      const a = TAU * i / n + k * 2.4, tooth = i % 2;
+      const reach = j === 1 ? r * (1 - tooth * 0.28 + 0.07 * Math.sin(3 * a)) : 0;
+      o.p[0] = reach * Math.sin(a); o.p[2] = reach * Math.cos(a);
+      o.p[1] = s * (0.86 + k * 1.01 + (j === 0 ? 0.41 : j === 1 ? tooth * 0.24 : 1.85 - k * 0.12));
+      o.n[0] = j === 1 ? Math.sin(a) * 0.94 : 0; o.n[1] = j === 0 ? -1 : j === 1 ? 0.34 : 1;
+      o.n[2] = j === 1 ? Math.cos(a) * 0.94 : 0;
+      const v = (j === 0 ? 0.43 : j === 1 ? 0.8 - 0.18 * tooth : 0.96) + k * 0.04;
+      o.col = c.map(channel => Math.min(255, channel * v));
+    });
+  }
+}
+
 function mottyTrackTree(m, o) {
   o = o || {}; const s = o.s || 1, k = o.kind || 'round', lo = m.lo;
   m.color('#7a4e2e'); m.limb(0, 0, 0, 0, 1.6 * s, 0, 0.22 * s, 0.15 * s, { seg: lo ? 6 : 9 });
-  const leaf = o.col || '#3e9a3a', leaf2 = shade(leaf, 0.12), seg = lo ? 8 : 12, rings = lo ? 5 : 8;
-  if (k === 'pine') { for (let i = 0; i < 3; i++) { m.color(i % 2 ? leaf : leaf2); m.push(); m.tf(0, (1.2 + i * 1.1) * s, 0); m.lathe([[0, 0], [(1.6 - i * 0.4) * s, 0.15 * s], [0.02, 1.7 * s], [0, 1.72 * s]], { seg }); m.pop(); } return; }
-  if (k === 'elm') { m.color(leaf); m.ellipsoid(0, 3.6 * s, 0, 2.5 * s, 1.8 * s, 2.5 * s, { seg, rings }); m.color(leaf2); m.ellipsoid(0.8 * s, 4.6 * s, 0.3 * s, 1.6 * s, 1.2 * s, 1.6 * s, { seg, rings }); m.ellipsoid(-0.9 * s, 4.2 * s, -0.4 * s, 1.5 * s, 1.1 * s, 1.5 * s, { seg, rings }); return; }
-  m.color(leaf); m.ellipsoid(0, 2.9 * s, 0, 1.7 * s, 1.6 * s, 1.7 * s, { seg, rings }); m.color(leaf2); m.ellipsoid(0.5 * s, 3.5 * s, 0.3 * s, 1.0 * s, 0.9 * s, 1.0 * s, { seg, rings });
+  const leaf = o.col || '#3e9a3a', leaf2 = shade(leaf, 0.12);
+  if (k === 'pine') { mottyEvergreen(m, s, leaf); return; }
+  if (k === 'elm') { m.color(leaf); mottyCanopy(m, 0, 3.6 * s, 0, 2.5 * s, 1.8 * s, 2.5 * s); m.color(leaf2); mottyCanopy(m, 0.8 * s, 4.6 * s, 0.3 * s, 1.6 * s, 1.2 * s, 1.6 * s); mottyCanopy(m, -0.9 * s, 4.2 * s, -0.4 * s, 1.5 * s, 1.1 * s, 1.5 * s); return; }
+  m.color(leaf); mottyCanopy(m, 0, 2.9 * s, 0, 1.7 * s, 1.6 * s, 1.7 * s); m.color(leaf2); mottyCanopy(m, 0.5 * s, 3.5 * s, 0.3 * s, 1.0 * s, 0.9 * s, 1.0 * s);
 }
 function mottyTrackBarn(api, x, z, yaw, o) {
   o = o || {}; const W = o.w || 16, D = o.d || 7, H = o.h || 3.2, wall = o.wall || '#2e7a4a', trim = o.trim || '#ffffff', roof = o.roof || '#e8e2d4';
@@ -39157,10 +39346,11 @@ BurnsWorlds.register({
   bounds: [-125, -186, 158, 92],
   spawn: { x: -39.6, y: 0, z: 11.4, yaw: Math.PI },
   storyCam: { dist: 11.0 },
-  ground: { base: '#6cb043', crack: 0, mottle: 0.1, res: 0.25, step: 3 },
+  ground: { ripples: true, base: '#6cb043', crack: 0, mottle: 0.1, res: 0.25, step: 3 },
   ao: 'fast', drawDist: 140, crowdDist: 100, glowDist: 120,
   missions: MOTTY_W1_MISSIONS,
   build(api, g) {
+    mottyWoodland(api, '#497b60', '#8493ab', 19);
     const W = MOTTY_W1;
     W.flags = { introDone: !!BurnsSave.flag(MOTTY_W1_ID, 'intro') };
     W.cine = null; W.chase = null; W.afterLasix = false; W.pendingLasix = false; W.pendingAftermath = false; W.todNow = undefined; W.traversLosses = 0;
@@ -39463,10 +39653,10 @@ MOTTY_W2.paddock = function (api, R, gaps, o) {
 /* ---------------- trees (instanced: one draw per kind and detail level) ---------------- */
 MOTTY_W2.trees = function (api) {
   const leafy = (m, blossom) => {
-    const lo = m.lo, seg = lo ? 7 : 11, rings = lo ? 5 : 7;
+    const lo = m.lo;
     m.color('#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.2, 0, 0.28, 0.18, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.6, 0, 0.9, 2.7, 0.2, 0.13, 0.08, { seg: 6 }); m.limb(0.05, 1.8, 0, -0.8, 2.9, -0.1, 0.12, 0.07, { seg: 6 });
     const c0 = blossom ? '#ffffff' : '#e6f2dc', c1 = blossom ? '#ecd6e0' : '#c8dcbc';   // two clear tones per crown (the graphics pass)
-    for (const [x, y, z, r, c] of [[0, 3.6, 0, 1.75, c0], [1.15, 3.0, 0.3, 1.25, c1], [-1.1, 3.15, -0.2, 1.3, c0], [0.2, 2.9, 1.0, 1.15, c1], [-0.1, 4.4, -0.3, 1.1, c1]]) { m.color(c).shine(1); m.ball(x, y, z, r, { seg, rings }); }
+    for (const [x, y, z, r, c] of [[0, 3.6, 0, 1.75, c0], [1.15, 3.0, 0.3, 1.25, c1], [-1.1, 3.15, -0.2, 1.3, c0], [0.2, 2.9, 1.0, 1.15, c1], [-0.1, 4.4, -0.3, 1.1, c1]]) { m.color(c).shine(1); mottyCanopy(m, x, y, z, r); }
     if (blossom && !lo) { m.color('#fff2f8'); for (let i = 0; i < 14; i++) { const a = i * 2.4, y = 2.6 + (i % 4) * 0.5; m.ball(Math.cos(a) * 1.7, y, Math.sin(a) * 1.5, 0.22, { seg: 5, rings: 3 }); } }
     m.shine(0);
     return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.35, y0: 0, y1: 2.5 }] };
@@ -39477,6 +39667,9 @@ MOTTY_W2.trees = function (api) {
   const GREENS = [[0.42, 0.72, 0.36], [0.36, 0.64, 0.3], [0.5, 0.78, 0.4], [0.32, 0.58, 0.32]];
   const PINK = [1.0, 0.62, 0.82], WHITE = [1, 0.98, 0.96], R = MOTTY_W2.rng(2024);
   const tree = (x, z, s, kind) => {
+    api.patch(x, z, 2.2 * s, '#142e31', 0.39);
+    api.patch(x, z, 0.78 * s, '#1e2022', 0.55);
+
     if (kind === 'pink' || kind === 'white') api.instance('w2_bloom', x, z, { scale: s, yaw: R() * TAU, tint: kind === 'pink' ? PINK : WHITE });
     else api.instance('w2_oak', x, z, { scale: s, yaw: R() * TAU, tint: GREENS[Math.floor(R() * GREENS.length)] });
   };
@@ -39497,18 +39690,6 @@ MOTTY_W2.trees = function (api) {
   api.paint((ctx, P, S) => { const Rp = MOTTY_W2.rng(4242); for (const [x, z, s, k] of spots) { if (k !== 'pink' && k !== 'white') continue; const col = k === 'pink' ? '#f6b2cc' : '#fbf4f2'; MottyDecal.shadow(ctx, P, S, x + 0.4, z + 0.6, 3.4 * s, 2.8 * s, col, 0.55); ctx.fillStyle = col; for (let i = 0; i < 26; i++) { const a = Rp() * TAU, d = Math.sqrt(Rp()) * 3.6 * s, c = P(x + Math.cos(a) * d, z + Math.sin(a) * d * 0.85); ctx.beginPath(); ctx.arc(c[0], c[1], 0.12 * S, 0, TAU); ctx.fill(); } } });
   // the training track's infield: a few shade trees
   for (const [x, z] of [[-40, -82], [-4, -78], [-22, -86]]) tree(x, z, 1.0, 'oak');
-};
-
-/* ---------------- far rolling hills (bluegrass country) ---------------- */
-MOTTY_W2.hills = function (api) {
-  const R = MOTTY_W2.rng(77);
-  api.mesh(0, 0, m => {
-    m.lo = true;
-    const ring = (cx, cz, rx, rz, n, col) => { for (let i = 0; i < n; i++) { const a = i / n * TAU + R() * 0.2, x = cx + Math.cos(a) * rx, z = cz + Math.sin(a) * rz; m.color(i % 2 ? col : shade(col, 0.06)); m.ellipsoid(x, -6, z, 38 + R() * 26, 14 + R() * 10, 28 + R() * 14, { seg: 8, rings: 4 }); } };
-    ring(0, -30, 245, 205, 22, '#6aae58');
-    m.lo = false; m.shine(0);
-    return {};
-  });
 };
 
 /* ---------------- Riley-O's barn: six stalls, the trophy room, the cupola ---------------- */
@@ -39909,7 +40090,6 @@ MOTTY_W2.buildYardDressing = function (api) {
 MOTTY_W2.buildSet = function (api, g) {
   const W = MOTTY_W2;
   W.paintGround(api);
-  W.hills(api);
   W.trees(api);
   W.buildBarn(api, g);
   W.buildPaddocks(api);
@@ -42499,6 +42679,7 @@ BurnsWorlds.register({
   ao: 'fast', drawDist: 175, crowdDist: 100, glowDist: 120,
   missions: MOTTY_W2_MISSIONS,
   build(api, g) {
+    mottyWoodland(api, '#488256', '#779693', 20);
     const W = MOTTY_W2;
     W.flags = { introDone: !!BurnsSave.flag(MOTTY_W2_ID, 'intro') };
     W.carryForm();
@@ -42775,7 +42956,7 @@ MOTTY_W3.paintGround = function (api) {
     const rect = (x0, z0, x1, z1, col, a) => { const p = P(x0, z0), q = P(x1, z1); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.fillRect(p[0], p[1], q[0] - p[0], q[1] - p[1]); ctx.globalAlpha = 1; };
     const blob = (x, z, rx, rz, col, a) => { const c = P(x, z); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(c[0], c[1], rx * S, rz * S, 0, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; };
     const checker = (R, a, b, sz) => { rect(R.x0, R.z0, R.x1, R.z1, a); for (let x = R.x0; x < R.x1 - 1e-3; x += sz) for (let z = R.z0; z < R.z1 - 1e-3; z += sz) if ((Math.round((x - R.x0) / sz) + Math.round((z - R.z0) / sz)) % 2) rect(x, z, Math.min(R.x1, x + sz), Math.min(R.z1, z + sz), b); };
-    const boards = (R, a, b) => { rect(R.x0, R.z0, R.x1, R.z1, a); for (let z = R.z0; z < R.z1; z += 0.5) rect(R.x0, z, R.x1, z + 0.04, b, 0.6); };
+    const boards = (room, base, edge, step) => mottyBoards(rect, room, base, edge, step);
     // soft mowing stripes over the lawns
     for (let x = -80; x < 110; x += 10) rect(x, -70, x + 5, 70, MOTTY_W3_GRASS2, 0.35);
     // the house floors (painted on the ground under the house)
@@ -42792,7 +42973,6 @@ MOTTY_W3.paintGround = function (api) {
     rect(W.drive.x0, -22, W.drive.x1, W.street.z - W.street.w / 2, '#a8a49e'); rect(W.drive.x0 + 0.3, -22, W.drive.x0 + 0.5, W.street.z - 4, '#c8c4bc', 0.6);
     const St = W.street, z0 = St.z - St.w / 2, z1 = St.z + St.w / 2;
     rect(St.x0, z0 - 2.2, St.x1, z0, '#d4d0c8'); rect(St.x0, z1, St.x1, z1 + 2.2, '#d4d0c8'); rect(St.x0, z0, St.x1, z1, '#5e626a');
-    ctx.setLineDash([3 * S, 3 * S]); ctx.strokeStyle = '#ffd23a'; ctx.lineWidth = 0.25 * S; ctx.beginPath(); { const a = P(St.x0, St.z), b = P(St.x1, St.z); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); } ctx.stroke(); ctx.setLineDash([]);
     for (let x = St.x0 + 4; x < St.x1; x += 8) rect(x, z0 - 2.2, x + 0.08, z0, '#b8b4ac'); for (let x = St.x0 + 4; x < St.x1; x += 8) rect(x, z1, x + 0.08, z1 + 2.2, '#b8b4ac');
     // a crosswalk in front of the school, the school yard
     for (let i = 0; i < 6; i++) rect(W.school.x - 3 + i * 1.1, z0, W.school.x - 2.5 + i * 1.1, z1, '#ffffff', 0.85);
@@ -42812,10 +42992,10 @@ MOTTY_W3.paintGround = function (api) {
 /* ---------------- trees (instanced: one draw per kind and detail level) ---------------- */
 MOTTY_W3.trees = function (api) {
   const leafy = (m, kind) => {
-    const lo = m.lo, seg = lo ? 7 : 11, rings = lo ? 5 : 7;
+    const lo = m.lo;
     m.color('#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.2, 0, 0.28, 0.18, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.6, 0, 0.9, 2.7, 0.2, 0.13, 0.08, { seg: 6 }); m.limb(0.05, 1.8, 0, -0.8, 2.9, -0.1, 0.12, 0.07, { seg: 6 });
     const c0 = kind === 'bloom' ? '#ffffff' : '#e6f2dc', c1 = kind === 'bloom' ? '#f4ecf0' : '#d4e6c8';
-    for (const [x, y, z, r, c] of [[0, 3.6, 0, 1.75, c0], [1.15, 3.0, 0.3, 1.25, c1], [-1.1, 3.15, -0.2, 1.3, c0], [0.2, 2.9, 1.0, 1.15, c1], [-0.1, 4.4, -0.3, 1.1, c1]]) { m.color(c).shine(1); m.ball(x, y, z, r, { seg, rings }); }
+    for (const [x, y, z, r, c] of [[0, 3.6, 0, 1.75, c0], [1.15, 3.0, 0.3, 1.25, c1], [-1.1, 3.15, -0.2, 1.3, c0], [0.2, 2.9, 1.0, 1.15, c1], [-0.1, 4.4, -0.3, 1.1, c1]]) { m.color(c).shine(1); mottyCanopy(m, x, y, z, r); }
     m.shine(0);
     if (!lo) {
       // Small sun-facing clusters around the crown soften the intersecting spheres.
@@ -42831,7 +43011,10 @@ MOTTY_W3.trees = function (api) {
   api.instanceProto('w3_bloom', m => leafy(m, 'bloom'), { near: 55, mid: 170, r: 3.4, far: m => { m.color('#7a5232'); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; } });
   api.instanceProto('w3_bush', m => { const lo = m.lo; m.color('#ffffff').shine(1); m.ball(0, 0.6, 0, 0.85, { seg: lo ? 6 : 9, rings: lo ? 4 : 6 }); m.ball(0.55, 0.45, 0.2, 0.55, { seg: lo ? 6 : 8, rings: 4 }); m.ball(-0.5, 0.45, -0.1, 0.6, { seg: lo ? 6 : 8, rings: 4 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
   const GREENS = [[0.42, 0.72, 0.36], [0.36, 0.64, 0.3], [0.5, 0.78, 0.4], [0.32, 0.58, 0.32]], PINK = [1.0, 0.66, 0.84], R = MOTTY_W3.rng(303);
-  const tree = (x, z, s, kind) => { if (kind === 'pink') api.instance('w3_bloom', x, z, { scale: s, yaw: R() * TAU, tint: PINK }); else if (kind === 'white') api.instance('w3_bloom', x, z, { scale: s, yaw: R() * TAU }); else api.instance('w3_oak', x, z, { scale: s, yaw: R() * TAU, tint: GREENS[Math.floor(R() * GREENS.length)] }); };
+  const tree = (x, z, s, kind) => {
+    api.patch(x, z, 2.2 * s, '#142e31', 0.39);
+    api.patch(x, z, 0.78 * s, '#1e2022', 0.55);
+    if (kind === 'pink') api.instance('w3_bloom', x, z, { scale: s, yaw: R() * TAU, tint: PINK }); else if (kind === 'white') api.instance('w3_bloom', x, z, { scale: s, yaw: R() * TAU }); else api.instance('w3_oak', x, z, { scale: s, yaw: R() * TAU, tint: GREENS[Math.floor(R() * GREENS.length)] }); };
   for (const [x, z, s, k] of [
     [-26, -22, 1.1, 'oak'], [-27, -36, 1.2, 'oak'], [26, -26, 1.0, 'pink'], [8, -52, 1.2, 'oak'], [-12, -53, 1.1, 'white'], [27, -38, 1.1, 'oak'],
     [-22, 9, 1.0, 'pink'], [-30, 2, 1.2, 'oak'], [10, 11, 0.95, 'white'], [32, 10, 1.1, 'oak'], [-36, -14, 1.2, 'oak'], [36, -14, 1.2, 'oak'],
@@ -43125,16 +43308,14 @@ MOTTY_W3.buildStreet = function (api) {
   // the hedge all round the neighbourhood (beyond it, far to the east, is the school run's stage)
   const Hd = W.hedge, hedge = (x0, z0, x1, z1) => { const L = Math.hypot(x1 - x0, z1 - z0), yaw = Math.atan2(x1 - x0, z1 - z0); api.mesh((x0 + x1) / 2, (z0 + z1) / 2, m => { m.lo = true; for (let s = -L / 2 + 0.8; s < L / 2; s += 1.6) { m.color(MOTTY_W3.gfx() ? (Math.floor(s * 3) % 2 ? '#50834e' : '#4a7c48') : (Math.floor(s * 3) % 2 ? '#3a8a3a' : '#327a34')); m.ball(0, 1.0, s, 1.25, { seg: 6, rings: 4 }); } m.lo = false; return { cols: [{ t: 'box', x: 0, z: 0, hx: 1.0, hz: L / 2, y0: 0, y1: 2.4 }] }; }, { yaw }); };
   hedge(Hd.x0, Hd.z0, Hd.x1, Hd.z0); hedge(Hd.x0, Hd.z1, Hd.x1, Hd.z1); hedge(Hd.x0, Hd.z0, Hd.x0, Hd.z1); hedge(Hd.x1, Hd.z0, Hd.x1, Hd.z1);
-  // far rolling hills
-  const R = MOTTY_W3.rng(77);
-  api.mesh(10, 0, m => { m.lo = true; for (let i = 0; i < 18; i++) { const a = i / 18 * TAU + R() * 0.2, x = Math.cos(a) * 150, z = Math.sin(a) * 120; if (x > 80) continue; m.color(i % 2 ? '#6aae58' : '#62a452'); m.ellipsoid(x, -6, z, 34 + R() * 20, 14 + R() * 8, 26 + R() * 12, { seg: 8, rings: 4 }); } m.lo = false; return {}; });
 };
 
 /* ---------------- the whole set ---------------- */
 MOTTY_W3.buildSet = function (api, g) {
   const W = MOTTY_W3;
   W.gfxBegin(api, g);   // (the graphics pass, _i_gfx: off with ?look=0)
-  W.gfxLawn(api); W.paintGround(api); W.gfxPaint(api);
+  W.gfxLawn(api); W.paintGround(api);
+  mottyLane(api, W.street, [W.school.x]); W.gfxPaint(api);
   W.trees(api);
   W.buildHouse(api);
   W.buildRooms(api);
@@ -46157,6 +46338,7 @@ BurnsWorlds.register({
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W3_MISSIONS,
   build(api, g) {
+    mottyWoodland(api, '#457f56', '#829e99', 14);
     const W = MOTTY_W3;
     W.flags = { introDone: !!BurnsSave.flag(MOTTY_W3_ID, 'intro') };
     W.cine = null; W.forceCut = false; W.camInside = false; W.allGroups = null; W.heldCards = null; W.cardQuiet = 0; W.introCine = null;
@@ -46450,7 +46632,7 @@ MOTTY_W4.paintGround = function (api) {
   api.paint((ctx, P, S) => {
     const rect = (x0, z0, x1, z1, col, a) => { const p = P(x0, z0), q = P(x1, z1); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.fillRect(p[0], p[1], q[0] - p[0], q[1] - p[1]); ctx.globalAlpha = 1; };
     const blob = (x, z, rx, rz, col, a) => { const c = P(x, z); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(c[0], c[1], rx * S, rz * S, 0, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; };
-    const boards = (R, a, b, step) => { rect(R.x0, R.z0, R.x1, R.z1, a); for (let z = R.z0; z < R.z1; z += step || 0.5) rect(R.x0, z, R.x1, z + 0.04, b, 0.6); };
+    const boards = (room, base, edge, step) => mottyBoards(rect, room, base, edge, step);
     const checker = (R, a, b, sz) => { rect(R.x0, R.z0, R.x1, R.z1, a); for (let x = R.x0; x < R.x1 - 1e-3; x += sz) for (let z = R.z0; z < R.z1 - 1e-3; z += sz) if ((Math.round((x - R.x0) / sz) + Math.round((z - R.z0) / sz)) % 2) rect(x, z, Math.min(R.x1, x + sz), Math.min(R.z1, z + sz), b); };
     for (let x = -100; x < 140; x += 10) rect(x, -80, x + 5, 60, MOTTY_W4_GRASS2, 0.35);
     // Saratoga Lake (north-west) and Lake George (far east): sand, shallows, deep water, a few sparkles
@@ -46478,7 +46660,6 @@ MOTTY_W4.paintGround = function (api) {
     const St = W.street, z0 = St.z - St.w / 2, z1 = St.z + St.w / 2;
     rect(St.x0, z0 - 2.2, St.x1, z0, '#cebcaa'); rect(St.x0, z1, St.x1, z1 + 2.2, '#cebcaa'); rect(St.x0, z0, St.x1, z1, '#65596d');   // plum-grey road, pale sidewalks (the graphics pass)
     rect(St.x0, z0 - 0.2, St.x1, z0, '#b6a492'); rect(St.x0, z1, St.x1, z1 + 0.2, '#b6a492');
-    ctx.setLineDash([3 * S, 3 * S]); ctx.strokeStyle = '#e1b754'; ctx.lineWidth = 0.3 * S; ctx.beginPath(); { const a = P(St.x0, St.z), b = P(St.x1, St.z); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); } ctx.stroke(); ctx.setLineDash([]);
     for (let x = St.x0 + 4; x < St.x1; x += 6) { rect(x, z0 - 2.2, x + 0.08, z0, '#c8c0b4'); rect(x, z1, x + 0.08, z1 + 2.2, '#c8c0b4'); }
     for (const cx of [6, 43]) for (let i = 0; i < 5; i++) rect(cx - 3.3 + i * 1.4, z0, cx - 2.45 + i * 1.4, z1, '#f4dece');   // a wide, unbroken cream crossing
     // brick sidewalk in front of the shops, the Society's forecourt
@@ -46499,19 +46680,22 @@ MOTTY_W4.paintGround = function (api) {
 /* ---------------- trees (instanced: one draw per kind and detail level) ---------------- */
 MOTTY_W4.trees = function (api) {
   const leafy = (m, kind) => {
-    const lo = m.lo, seg = lo ? 7 : 11, rings = lo ? 5 : 7;
+    const lo = m.lo;
     m.color(kind === 'birch' ? '#f2efe6' : '#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.4, 0, 0.26, 0.17, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.7, 0, 0.9, 2.8, 0.2, 0.12, 0.07, { seg: 6 });
     if (kind === 'birch') { m.color('#2a2a2a'); for (let i = 0; i < 4; i++) m.roundBox(0.02, 0.5 + i * 0.45, 0.2, 0.12, 0.04, 0.04, 0.01); }
-    for (const [x, y, z, r] of [[0, 3.6, 0, 1.7], [1.1, 3.0, 0.3, 1.2], [-1.1, 3.1, -0.2, 1.25], [0.2, 2.9, 1.0, 1.1], [-0.1, 4.4, -0.3, 1.05]]) { m.color('#ffffff').shine(1); m.ball(x, y, z, r, { seg, rings }); }
+    for (const [x, y, z, r] of [[0, 3.6, 0, 1.7], [1.1, 3.0, 0.3, 1.2], [-1.1, 3.1, -0.2, 1.25], [0.2, 2.9, 1.0, 1.1], [-0.1, 4.4, -0.3, 1.05]]) { m.color('#ffffff').shine(1); mottyCanopy(m, x, y, z, r); }
     m.shine(0);
     return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.35, y0: 0, y1: 2.5 }] };
   };
   api.instanceProto('w4_oak', m => leafy(m, 'oak'), { near: 55, mid: 170, r: 3.4, far: m => { m.color('#7a5232'); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; } });
   api.instanceProto('w4_birch', m => leafy(m, 'birch'), { near: 55, mid: 170, r: 3.4, far: m => { m.color('#f2efe6'); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; } });
-  api.instanceProto('w4_pine', m => { const lo = m.lo; m.color('#6a4a2a'); m.limb(0, 0, 0, 0, 1.2, 0, 0.22, 0.18, { seg: 6 }); m.color('#ffffff').shine(1); for (let i = 0; i < 3; i++) { m.push(); m.tf(0, 1.0 + i * 1.3, 0); m.lathe([[0, 0], [1.9 - i * 0.5, 0.1], [0.05, 2.2 - i * 0.2], [0, 2.2 - i * 0.2]], { seg: lo ? 7 : 10 }); m.pop(); } m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2 }] }; }, { near: 55, mid: 170, r: 2.4 });
+  api.instanceProto('w4_pine', m => { m.color('#6a4a2a'); m.limb(0, 0, 0, 0, 1.2, 0, 0.22, 0.18, { seg: 6 }); mottyEvergreen(m, 1.05, '#ffffff'); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2 }] }; }, { near: 55, mid: 170, r: 2.4 });
   api.instanceProto('w4_bush', m => { const lo = m.lo; m.color('#ffffff').shine(1); m.ball(0, 0.6, 0, 0.85, { seg: lo ? 6 : 9, rings: lo ? 4 : 6 }); m.ball(0.55, 0.45, 0.2, 0.55, { seg: lo ? 6 : 8, rings: 4 }); m.ball(-0.5, 0.45, -0.1, 0.6, { seg: lo ? 6 : 8, rings: 4 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
   const GREENS = [[0.42, 0.72, 0.36], [0.36, 0.64, 0.3], [0.5, 0.78, 0.4], [0.32, 0.58, 0.32]], LIME = [[0.59, 0.78, 0.27], [0.72, 0.85, 0.36]], R = MOTTY_W4.rng(404);
-  const tree = (x, z, s, kind) => { if (kind === 'birch') api.instance('w4_birch', x, z, { scale: s, yaw: R() * TAU, tint: GREENS[Math.floor(R() * 4)] }); else if (kind === 'pine') api.instance('w4_pine', x, z, { scale: s, yaw: R() * TAU, tint: [0.28, 0.56, 0.36] }); else api.instance('w4_oak', x, z, { scale: s, yaw: R() * TAU, tint: kind === 'gold' ? LIME[Math.floor(R() * 2)] : GREENS[Math.floor(R() * 4)] }); };
+  const tree = (x, z, s, kind) => {
+    api.patch(x, z, 2.2 * s, '#142e31', 0.39);
+    api.patch(x, z, 0.78 * s, '#1e2022', 0.55);
+    if (kind === 'birch') api.instance('w4_birch', x, z, { scale: s, yaw: R() * TAU, tint: GREENS[Math.floor(R() * 4)] }); else if (kind === 'pine') api.instance('w4_pine', x, z, { scale: s, yaw: R() * TAU, tint: [0.28, 0.56, 0.36] }); else api.instance('w4_oak', x, z, { scale: s, yaw: R() * TAU, tint: kind === 'gold' ? LIME[Math.floor(R() * 2)] : GREENS[Math.floor(R() * 4)] }); };
   for (const [x, z, s, k] of [
     [-61, -8, 1.1, 'oak'], [-52, -24, 1.2, 'birch'], [-14, -24, 1.0, 'birch'], [-14, -8, 1.1, 'gold'], [-54, 6, 1.2, 'oak'], [-62, -14, 1.1, 'pine'], [-70, 2, 1.2, 'oak'], [-80, -20, 1.2, 'pine'],
     [-10, 40, 1.1, 'oak'], [22, 40, 1.2, 'gold'], [-16, 30, 1.0, 'birch'], [28, 28, 1.0, 'birch'], [6, 44, 1.2, 'oak'],
@@ -46900,6 +47084,7 @@ MOTTY_W4.useFloors = function (g) { if (g && g.world && g.world.heightFn !== MOT
 MOTTY_W4.buildSet = function (api, g) {
   const W = MOTTY_W4;
   W.paintGround(api);
+  mottyLane(api, W.street, [6, 43]);
   W.trees(api);
   W.buildHouse(api, g);
   W.buildRooms(api);
@@ -49405,10 +49590,11 @@ BurnsWorlds.register({
   bounds: [-100, -140, 350, 140],
   spawn: { x: MOTTY_W4.spawn.x, y: 0, z: MOTTY_W4.spawn.z, yaw: Math.PI },
   storyCam: { dist: 10.0 },
-  ground: { base: MOTTY_W4_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3 },
+  ground: { ripples: true, base: MOTTY_W4_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3 },
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W4_MISSIONS,
   build(api, g) {
+    mottyWoodland(api, '#375f54', '#7589a8', 19);
     const W = MOTTY_W4;
     W.flags = { introDone: !!BurnsSave.flag(MOTTY_W4_ID, 'intro') };
     W.cine = null; W.forceCut = false; W.camInside = false; W.allGroups = null; W.heldCards = null; W.cardQuiet = 0; W.introCine = null; W.todWant = undefined;
@@ -49740,7 +49926,7 @@ MOTTY_W5.paintGround = function (api) {
     const rect = (x0, z0, x1, z1, col, a) => { const p = P(x0, z0), q = P(x1, z1); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.fillRect(p[0], p[1], q[0] - p[0], q[1] - p[1]); ctx.globalAlpha = 1; };
     const blob = (x, z, rx, rz, col, a) => { const c = P(x, z); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(c[0], c[1], rx * S, rz * S, 0, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; };
     const path = (pts, w, col, a) => { ctx.globalAlpha = a === undefined ? 1 : a; ctx.strokeStyle = col; ctx.lineWidth = w * S; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.beginPath(); pts.forEach((p, i) => { const q = P(p[0], p[1]); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }); ctx.stroke(); ctx.globalAlpha = 1; };
-    const boards = (R, a, b, step) => { rect(R.x0, R.z0, R.x1, R.z1, a); for (let x = R.x0; x < R.x1; x += step || 0.55) rect(x, R.z0, x + 0.04, R.z1, b, 0.6); };
+    const boards = (room, base, edge, step) => mottyBoards(rect, room, base, edge, step || 0.55, true);
     // soft mowing stripes over the whole farm, then the wild meadow round the edges
     for (let x = F.x0 - 30; x < F.x1 + 30; x += 16) rect(x, F.z0 - 40, x + 8, F.z1 + 30, MOTTY_W5_GRASS2, 0.5);   // broad two-tone field blocks (the graphics pass)
     const R = W.rng(55), FL = ['#ff8ac8', '#ffd23a', '#c88aff', '#ffffff', '#ff6a5a', '#7ac8ff'];
@@ -49782,7 +49968,6 @@ MOTTY_W5.paintGround = function (api) {
     const L = W.lay;
     rect(L.x0 - 10, L.z0 - 10, L.x1 + 10, L.z1 + 10, '#7ac060');
     rect(L.x0 - 10, L.road - 2.6, L.x1 + 10, L.road + 2.6, '#5e626a'); rect(L.x0 - 10, L.road - 2.9, L.x1 + 10, L.road - 2.6, '#e8e4dc'); rect(L.x0 - 10, L.road + 2.6, L.x1 + 10, L.road + 2.9, '#e8e4dc');
-    for (let x = L.x0 - 10; x < L.x1 + 10; x += 4) rect(x, L.road - 0.08, x + 2, L.road + 0.08, '#ffd23a');
     rect(L.vanX - 2, L.z0, L.vanX + 2, L.road - 2.6, '#c8c0b0');
   });
 };
@@ -49791,10 +49976,10 @@ MOTTY_W5.paintGround = function (api) {
 MOTTY_W5.trees = function (api) {
   const W = MOTTY_W5;
   const leafy = (m, kind) => {
-    const lo = m.lo, seg = lo ? 7 : 11, rings = lo ? 5 : 7;
+    const lo = m.lo;
     m.color('#7a5232').shine(0); m.limb(0, 0, 0, 0.1, 2.4, 0, 0.26, 0.17, { seg: lo ? 6 : 9 }); m.limb(0.05, 1.7, 0, 0.9, 2.8, 0.2, 0.12, 0.07, { seg: 6 });
     const puffs = kind === 'dogwood' ? [[0, 3.0, 0, 1.4], [0.9, 2.6, 0.3, 1.0], [-0.9, 2.7, -0.2, 1.05], [0.1, 3.7, -0.2, 0.9]] : [[0, 3.6, 0, 1.7], [1.1, 3.0, 0.3, 1.2], [-1.1, 3.1, -0.2, 1.25], [0.2, 2.9, 1.0, 1.1], [-0.1, 4.4, -0.3, 1.05]];
-    for (const [x, y, z, r] of puffs) { m.color('#ffffff').shine(1); m.ball(x, y, z, r, { seg, rings }); }
+    for (const [x, y, z, r] of puffs) { m.color('#ffffff').shine(1); mottyCanopy(m, x, y, z, r); }
     if (kind === 'dogwood' && !lo) { m.color('#fffaf0', 0.15); const R = W.rng(7); for (let i = 0; i < 26; i++) { const a = R() * TAU, b = R() * 1.2, r = 1.2 + R() * 0.3; m.ball(Math.cos(a) * r * Math.cos(b) * 0.9, 3.0 + Math.sin(b) * 0.9, Math.sin(a) * r * Math.cos(b) * 0.9, 0.12, { seg: 5, rings: 3 }); } m.emissive(0); }
     m.shine(0);
     return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.35, y0: 0, y1: 2.5 }] };
@@ -49802,7 +49987,7 @@ MOTTY_W5.trees = function (api) {
   const far = col => m => { m.color(col); m.limb(0, 0, 0, 0, 2.2, 0, 0.25, 0.2, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.4, 0, 2.0, { seg: 6, rings: 4 }); return {}; };
   api.instanceProto('w5_oak', m => leafy(m, 'oak'), { near: 40, mid: 170, r: 3.4, far: far('#7a5232') });
   api.instanceProto('w5_dogwood', m => leafy(m, 'dogwood'), { near: 40, mid: 170, r: 3.0, far: far('#7a5232') });
-  api.instanceProto('w5_pine', m => { const lo = m.lo; m.color('#6a4a2a'); m.limb(0, 0, 0, 0, 1.2, 0, 0.22, 0.18, { seg: 6 }); m.color('#ffffff').shine(1); for (let i = 0; i < 3; i++) { m.push(); m.tf(0, 1.0 + i * 1.3, 0); m.lathe([[0, 0], [1.9 - i * 0.5, 0.1], [0.05, 2.2 - i * 0.2], [0, 2.2 - i * 0.2]], { seg: lo ? 7 : 10 }); m.pop(); } m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2 }] }; }, { near: 40, mid: 170, r: 2.4 });   // (full detail within 40 m: pays for the orchard)
+  api.instanceProto('w5_pine', m => { m.color('#6a4a2a'); m.limb(0, 0, 0, 0, 1.2, 0, 0.22, 0.18, { seg: 6 }); mottyEvergreen(m, 1.05, '#ffffff'); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2 }] }; }, { near: 40, mid: 170, r: 2.4 });   // (full detail within 40 m: pays for the orchard)
   api.instanceProto('w5_bush', m => { const lo = m.lo; m.color('#ffffff').shine(1); m.ball(0, 0.6, 0, 0.85, { seg: lo ? 6 : 9, rings: lo ? 4 : 6 }); m.ball(0.55, 0.45, 0.2, 0.55, { seg: lo ? 6 : 8, rings: 4 }); m.ball(-0.5, 0.45, -0.1, 0.6, { seg: lo ? 6 : 8, rings: 4 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.8, y0: 0, y1: 1.2 }] }; }, { near: 50, mid: 160, r: 1.4 });
   // wildflower clumps (no collision): a few stems with coloured heads
   const flowers = (col, col2) => m => { const lo = m.lo, R = W.rng(col.length * 17); m.color('#4a9a3a'); for (let i = 0; i < (lo ? 3 : 6); i++) { const a = i / 6 * TAU, r = 0.18 + R() * 0.12; m.limb(Math.cos(a) * r * 0.3, 0, Math.sin(a) * r * 0.3, Math.cos(a) * r, 0.42 + R() * 0.2, Math.sin(a) * r, 0.018, 0.012, { seg: 3 }); } for (let i = 0; i < (lo ? 3 : 6); i++) { const a = i / 6 * TAU, r = 0.18 + R() * 0.12; m.color(i % 2 ? col : col2).shine(1); m.ball(Math.cos(a) * r, 0.5 + R() * 0.18, Math.sin(a) * r, 0.075, { seg: lo ? 5 : 6, rings: 3 }); } m.shine(0); return {}; };
@@ -49810,7 +49995,10 @@ MOTTY_W5.trees = function (api) {
   api.instanceProto('w5_flowersB', flowers('#c88aff', '#ffffff'), { near: 34, mid: 70, r: 0.6, noCol: true });
   api.instanceProto('w5_flowersC', flowers('#ff6a3a', '#ffe27a'), { near: 34, mid: 70, r: 0.6, noCol: true });
   const GREENS = [[0.42, 0.72, 0.36], [0.36, 0.64, 0.3], [0.5, 0.78, 0.4], [0.32, 0.58, 0.32]], R = W.rng(505);
-  const tree = (x, z, s, kind) => { const y = W.height(x, z); if (kind === 'pine') api.instance('w5_pine', x, z, { y, scale: s, yaw: R() * TAU, tint: [0.28, 0.56, 0.36] }); else if (kind === 'dogwood') api.instance('w5_dogwood', x, z, { y, scale: s, yaw: R() * TAU, tint: [0.98, 0.96, 0.92] }); else api.instance('w5_oak', x, z, { y, scale: s, yaw: R() * TAU, tint: GREENS[Math.floor(R() * 4)] }); };
+  const tree = (x, z, s, kind) => {
+    api.patch(x, z, 2.2 * s, '#142e31', 0.39);
+    api.patch(x, z, 0.78 * s, '#1e2022', 0.55);
+    const y = W.height(x, z); if (kind === 'pine') api.instance('w5_pine', x, z, { y, scale: s, yaw: R() * TAU, tint: [0.28, 0.56, 0.36] }); else if (kind === 'dogwood') api.instance('w5_dogwood', x, z, { y, scale: s, yaw: R() * TAU, tint: [0.98, 0.96, 0.92] }); else api.instance('w5_oak', x, z, { y, scale: s, yaw: R() * TAU, tint: GREENS[Math.floor(R() * 4)] }); };
   // inside the farm: shade trees and dogwoods where nothing else is
   for (const [x, z, s, k] of [[-16, -42, 1.1, 'oak'], [14, -44, 1.2, 'oak'], [24, -40, 1.0, 'dogwood'], [-44, -46, 1.0, 'dogwood'], [-55, 24, 1.2, 'oak'], [-20, 28, 1.1, 'dogwood'], [22, 28, 1.2, 'oak'],
     [34, 30, 1.1, 'dogwood'], [50, 28, 1.2, 'oak'], [52, -16, 1.0, 'pine'], [-14, 6, 1.0, 'dogwood'], [14, -2, 0.9, 'dogwood'], [-38, -50, 1.1, 'pine'], [-4, -50, 1.0, 'pine'], [6, -50, 1.1, 'pine'], [-18, 20, 1.0, 'oak'], [-12, 22.6, 0.9, 'oak']]) tree(x, z, s, k);
@@ -50256,18 +50444,54 @@ MOTTY_W5.buildLay = function (api) {
   api.sign('NORTH CAROLINA\nTHIS WAY', L.x1 - 3.2, L.road + 3.6, { y: 1.3, h: 0.5, maxW: 2.0, style: { bg: '#2e7a4a', fg: '#ffffff', size: 34, border: '#ffffff' } });
   // A woodlot across the fence frames the van as the camera drops into the lane.
   api.mesh(L.vanX, L.z0 - 13, m => {
+    m.lo = true;
     const rnd = W.rng(908);
     for (let j = 0; j < 24; j++) {
       const x = j * 3.5 - 42, z = -rnd() * 9, h = 3 + rnd() * 4;
       m.color('#694432'); m.limb(x, 0, z, x, h, z, 0.35, 0.2, { seg: 5 });
       m.color(['#437d49', '#629447', '#3d7550'][j % 3]);
-      m.ellipsoid(x, h, z, 3.6, 3.4, 3.1, { seg: 7, rings: 4 });
-      m.color('#7ba842'); m.ellipsoid(x + 1.3, h - 0.8, z + 1.6, 2.5, 1.9, 2.1, { seg: 6, rings: 4 });
+      mottyCanopy(m, x, h, z, 3.6, 3.4, 3.1);
+      m.color('#7ba842'); mottyCanopy(m, x + 1.3, h - 0.8, z + 1.6, 2.5, 1.9, 2.1);
     }
     return {};
   });
-  // TT-O's blue cottage, just a corner of it behind the lot (a reminder of where we are)
-  api.mesh(L.x0 + 9, L.z0 - 6, m => { m.color('#8eaacc'); m.roundBox(0, 1.6, 0, 10, 3.2, 6, 0.06); m.color('#4a5670').shine(2); m.push(); m.tf(0, 3.2, 0, Math.PI / 2); m.extrude([[-3.6, 0], [3.6, 0], [0, 2.4]], 10.6); m.pop(); m.color('#ff6ab0'); m.roundBox(1.4, 1.1, 3.02, 1.0, 2.2, 0.08, 0.04); m.color('#cfe8ff', 0.2); for (const x of [-3, 3.6]) m.roundBox(x, 1.7, 3.02, 1.4, 1.0, 0.04, 0.02); m.emissive(0).shine(0); return { cols: [{ t: 'box', x: 0, z: 0, hx: 5, hz: 3, y0: 0, y1: 4 }] }; });
+  // Distant view from the van. Reuse the summer gables, arched glass, teal
+  // door and garage proportions without loading rooms, movers or cutaways.
+  api.mesh(L.vanX - 2, L.z0 - 9, m => {
+    const H = MOTTY_W0, C = MOTTY_W0_HC, door = -H.door.x;
+    m.summer = true;
+    m.color(C.stone); m.box(0, 1.6, 0, 16, 3.2, 11);
+    m.color(C.shingle); m.box(0, 4.65, 0, 16, 2.9, 11);
+    mottyW0Roof(m, 0, 6.1, 0, 'x', 5.5, 3.2, 16);
+    mottyW0Roof(m, door, 6.1, 3, 'z', 3.5, H.gable.peak - 6.1, 5.1);
+    m.color(C.stone); m.box(-6.3, 7.2, -1, 1.3, 6, 1.3);
+    m.color(C.trim); m.box(0, 3.17, 5.53, 16.1, 0.14, 0.12);
+    m.push(); m.tf(0, 0, 5.57);
+    mottyW0ArchWin(m, door, 4.45, 1.73, 1.16);
+    for (const x of [-6.2, -3.5, -1, 6.5]) {
+      mottyW0Win(m, x, 1.72, 1.32, 1.55);
+      if (x < -2) mottyW0Win(m, x, 4.72, 1.22, 1.43);
+    }
+    m.color(C.teal); m.box(door, 1.3, 0, 1.82, 2.6, 0.13);
+    m.color(C.trim); m.box(door, 2.8, 0.85, 5.2, 0.25, 2.4);
+    for (const dx of [-2.15, 2.15]) m.box(door + dx, 1.38, 1.7, 0.23, 2.76, 0.23);
+    m.pop();
+    for (const wing of [H.wingW, H.wingE]) {
+      const x = -wing.x;
+      m.color(C.stoneFlat); m.box(x, 1.6, 0, wing.w, 3.2, 10);
+      mottyW0Roof(m, x, 3.2, 0, 'x', 5, 2.7, wing.w);
+      if (x > 0) {
+        m.color(C.garage); m.box(x, 1.18, 5, H.garageDoor.w, 2.36, 0.16);
+        m.color(C.roofDk); m.box(x, 1.18, 5.1, 0.08, 2.36, 0.04);
+      } else {
+        m.push(); m.tf(x, 0, 5);
+        for (const dx of [-2.5, 0, 2.5]) mottyW0Win(m, dx, 1.64, 1.35, 1.45);
+        m.pop();
+      }
+    }
+    m.summer = false; m.shine(0);
+    return {};
+  }, { lo: true, scale: 0.8, noAO: true });
   const R = W.rng(31);
   for (const [x, z] of [[L.x0 + 2, L.z1 - 2], [L.x1 - 6, L.z0 + 2], [L.x1 - 2, L.z1 - 3], [L.x0 + 26, L.z0 + 1.5], [L.x0 - 6, L.z1 + 8], [L.x1 + 6, L.z0 - 6], [L.x0 + 14, L.z1 + 10], [L.x1 + 4, L.z1 + 10]]) api.instance('w5_oak', x, z, { scale: 1.0 + R() * 0.3, yaw: R() * TAU, tint: [0.42, 0.72, 0.36] });
   // boxes and bags waiting to go in the van (and TT-O's "little" bookwork)
@@ -50323,6 +50547,7 @@ MOTTY_W5.buildVan = function (api) {
 MOTTY_W5.buildSet = function (api, g) {
   const W = MOTTY_W5;
   W.paintGround(api);
+  mottyLane(api, { x0: W.lay.x0 - 4, x1: W.lay.x1 + 6, z: W.lay.road, w: 5.2 }, [], 4);
   W.trees(api);
   W.buildCabin(api);
   W.buildGarden(api);
@@ -53295,10 +53520,11 @@ BurnsWorlds.register({
   bounds: [-120, -120, 340, 110],
   spawn: { x: MOTTY_W5.spawnLay.x, y: 0, z: MOTTY_W5.spawnLay.z, yaw: Math.PI },
   storyCam: { dist: 10.0 },
-  ground: { base: MOTTY_W5_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3, height: (x, z) => MOTTY_W5.height(x, z) },
+  ground: { ripples: true, base: MOTTY_W5_GRASS, crack: 0, mottle: 0.16, res: 0.25, step: 3, height: (x, z) => MOTTY_W5.height(x, z) },
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W5_MISSIONS,
   build(api, g) {
+    mottyWoodland(api, '#315b49', '#6984a3', 26);
     const W = MOTTY_W5;
     W.flags = { introDone: !!BurnsSave.flag(MOTTY_W5_ID, 'intro') };
     W.cine = null; W.forceCut = false; W.camInside = false; W.allGroups = null; W.heldCards = null; W.cardQuiet = 0; W.introCine = null; W.todWant = undefined;
@@ -53820,7 +54046,14 @@ MOTTY_W6.buildFar = function (api, g) {
   const R = MOTTY_W6.rng(404);
   api.mesh(0, -150, m => {
     for (let i = 0; i < 16; i++) { const x = -260 + i * 34 + R() * 10, s = 22 + R() * 18; const G6 = MOTTY_W6.gfx(); m.color(G6 ? ['#eef4fc', '#d4e2f6', '#bccfee'][i % 3] : (i % 2 ? '#e8eef8' : '#dfe6f4')); m.ellipsoid(x, -4, R() * 20, s * 1.4, s * 0.5, s * 0.8, { seg: 12, rings: 6 }); }   // (the graphics pass: lavender far hills against the sky)
-    m.color('#2e5a44'); for (let i = 0; i < 70; i++) { const x = -250 + R() * 520, z = 14 + R() * 6, h = 4 + R() * 4; m.cyl(x, 0, z, 1.4 + R() * 0.6, 0.05, h, 6); }
+    for (let i = 0; i < 70; i++) {
+      const x = -250 + R() * 520, z = 14 + R() * 6, h = 4 + R() * 4, r = 1.4 + R() * 0.6;
+      m.push(); m.tf(x, 0, z, i * 2.4);
+      m.lathe([[0,0], [r,0.3,'#23433e'], [r*0.45,h*0.48,'#54817c'],
+        [r*0.72,h*0.41,'#2c544b'], [r*0.46,h*0.62,'#799fa4'], [0,h,'#eef6ff']],
+        { seg: 5, rMod: a => 1 + 0.15 * Math.sin(a * 2) });
+      m.pop();
+    }
     return { cols: [] };
   }, { lo: true, noAO: true });
 };
@@ -57422,7 +57655,6 @@ MOTTY_W7.paintGround = function (api) {
     rect(-150, W.walkN.z0, 140, W.walkN.z1, W.COL.walk); rect(-150, W.walkS.z0, 140, W.walkS.z1, W.COL.walk);
     for (let x = -150; x < 140; x += 1.6) { rect(x, W.walkN.z0, x + 0.04, W.walkN.z1, '#cac2b6', 0.6); rect(x, W.walkS.z0, x + 0.04, W.walkS.z1, '#cac2b6', 0.6); }
     rect(-150, W.ave.z0, 140, W.ave.z1, W.COL.road); rect(-150, W.ave.z0, 140, W.ave.z0 + 0.25, '#e8e4dc'); rect(-150, W.ave.z1 - 0.25, 140, W.ave.z1, '#e8e4dc');
-    for (let x = -150; x < 140; x += 5) rect(x, (W.ave.z0 + W.ave.z1) / 2 - 0.09, x + 2.6, (W.ave.z0 + W.ave.z1) / 2 + 0.09, '#ffd23a');
     for (const cx of [-75, 9, 88, -34]) for (let z = W.ave.z0 + 0.4; z < W.ave.z1 - 0.3; z += 0.9) rect(cx - 2, z, cx + 2, z + 0.45, '#f4f2ee');
     // forecourts: from the sidewalk to every front door
     for (const [x, w, z0] of [[-75, 5, -16], [-51, 4, -2], [-33, 4, -2], [9, 4, -4], [88, 9, -4], [51, 3, -2]]) rect(x - w / 2, z0, x + w / 2, W.walkN.z0, '#ddd6ca');
@@ -57469,18 +57701,22 @@ MOTTY_W7.trees = function (api) {
   const W = MOTTY_W7, R = W.rng(707), gfx = W.gfx();
   // a cherry tree in full bloom: a dark trunk and a cloud of pink blossom (tinted per copy)
   api.instanceProto('w7_cherry', m => {
-    const lo = m.lo, seg = lo ? 7 : 11, rings = lo ? 5 : 7;
+    const lo = m.lo;
     m.color('#5a3a2e').shine(0); m.limb(0, 0, 0, 0.15, 2.0, 0, 0.24, 0.16, { seg: lo ? 6 : 9 }); m.limb(0.1, 1.5, 0, 1.1, 2.4, 0.3, 0.12, 0.06, { seg: 6 }); m.limb(0.05, 1.6, 0, -0.9, 2.5, -0.2, 0.12, 0.06, { seg: 6 });
-    for (const [x, y, z, r] of [[0, 3.2, 0, 1.7], [1.2, 2.8, 0.4, 1.2], [-1.2, 2.9, -0.2, 1.25], [0.3, 2.6, 1.1, 1.1], [-0.2, 3.9, -0.3, 1.05], [0.9, 3.5, -0.8, 0.9]]) { m.color(gfx && y < 3.0 ? '#e2c4d0' : '#ffffff').shine(1); m.ball(x, y, z, r, { seg, rings }); }
+    for (const [x, y, z, r] of [[0, 3.2, 0, 1.7], [1.2, 2.8, 0.4, 1.2], [-1.2, 2.9, -0.2, 1.25], [0.3, 2.6, 1.1, 1.1], [-0.2, 3.9, -0.3, 1.05], [0.9, 3.5, -0.8, 0.9]]) { m.color(gfx && y < 3.0 ? '#e2c4d0' : '#ffffff').shine(1); mottyCanopy(m, x, y, z, r); }
     if (!lo) { m.color('#ffffff', 0.12); const Q = W.rng(4); for (let i = 0; i < 22; i++) { const a = Q() * TAU, b = Q() * 1.1, r = 1.5 + Q() * 0.3; m.ball(Math.cos(a) * r * Math.cos(b), 3.0 + Math.sin(b) * 1.0, Math.sin(a) * r * Math.cos(b), 0.13, { seg: 5, rings: 3 }); } m.emissive(0); }
     m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2.2 }] };
   }, { near: 55, mid: 170, r: 3.0, far: m => { m.color('#5a3a2e'); m.limb(0, 0, 0, 0, 2.0, 0, 0.24, 0.18, { seg: 5 }); m.color('#ffffff'); m.ball(0, 3.1, 0, 1.9, { seg: 6, rings: 4 }); return {}; } });
-  api.instanceProto('w7_leafy', m => { const lo = m.lo; m.color('#6a4a2e'); m.limb(0, 0, 0, 0, 2.4, 0, 0.22, 0.16, { seg: lo ? 6 : 8 }); m.color('#ffffff').shine(1); for (const [x, y, z, r] of [[0, 3.4, 0, 1.6], [1.0, 2.9, 0.3, 1.1], [-1.0, 3.0, -0.2, 1.15], [0.1, 4.2, -0.2, 1.0]]) m.ball(x, y, z, r, { seg: lo ? 7 : 10, rings: lo ? 5 : 7 }); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2.4 }] }; }, { near: 55, mid: 170, r: 3.0 });
+  api.instanceProto('w7_leafy', m => { const lo = m.lo; m.color('#6a4a2e'); m.limb(0, 0, 0, 0, 2.4, 0, 0.22, 0.16, { seg: lo ? 6 : 8 }); m.color('#ffffff').shine(1); for (const [x, y, z, r] of [[0, 3.4, 0, 1.6], [1.0, 2.9, 0.3, 1.1], [-1.0, 3.0, -0.2, 1.15], [0.1, 4.2, -0.2, 1.0]]) mottyCanopy(m, x, y, z, r); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.3, y0: 0, y1: 2.4 }] }; }, { near: 55, mid: 170, r: 3.0 });
   // a city lamp post: a dark green post, a lantern head that glows at night
   api.instanceProto('w7_lamp', m => { m.color('#2a4a3a').shine(2); m.cyl(0, 0, 0, 0.12, 0.08, 0.3, 8); m.limb(0, 0.3, 0, 0, 3.6, 0, 0.06, 0.05, { seg: m.lo ? 5 : 8 }); m.roundBox(0, 3.7, 0, 0.36, 0.08, 0.36, 0.02); m.color('#fff4c8', 0.9).shine(3); m.roundBox(0, 3.95, 0, 0.3, 0.42, 0.3, 0.04); m.emissive(0); m.color('#2a4a3a').shine(2); m.cyl(0, 4.16, 0, 0.26, 0.04, 0.22, 8); m.shine(0); return { cols: [{ t: 'cyl', x: 0, z: 0, r: 0.14, y0: 0, y1: 3.6, camPass: true }] }; }, { near: 50, mid: 140, r: 1.0, shadow: false });
   api.instanceProto('w7_bench', m => { m.color('#2a4a3a').shine(2); for (const sx of [-0.7, 0.7]) { m.roundBox(sx, 0.22, 0, 0.08, 0.44, 0.5, 0.02); m.roundBox(sx, 0.62, -0.22, 0.08, 0.5, 0.06, 0.02); } m.color('#c8925a').shine(1); for (let i = 0; i < 3; i++) m.roundBox(0, 0.46, -0.16 + i * 0.16, 1.7, 0.05, 0.12, 0.015); for (let i = 0; i < 2; i++) m.roundBox(0, 0.68 + i * 0.16, -0.25, 1.7, 0.1, 0.04, 0.015); m.shine(0); return { cols: [{ t: 'box', x: 0, z: 0, hx: 0.85, hz: 0.28, y0: 0, y1: 0.5 }] }; }, { near: 45, mid: 120, r: 1.0 });
   const PINK = gfx ? [[0.98, 0.6, 0.76], [1.0, 0.7, 0.82], [0.94, 0.54, 0.72], [1.0, 0.78, 0.86]] : [[1.0, 0.72, 0.84], [1.0, 0.8, 0.88], [0.98, 0.66, 0.8], [1.0, 0.86, 0.92]], GREENS = [[0.42, 0.72, 0.36], [0.36, 0.64, 0.3], [0.5, 0.78, 0.4]];
-  const cherry = (x, z, s) => api.instance('w7_cherry', x, z, { scale: s || (0.9 + R() * 0.3), yaw: R() * TAU, tint: PINK[Math.floor(R() * 4)] });
+  const cherry = (x, z, s) => {
+    const scale = s || (0.9 + R() * 0.3);
+    api.patch(x, z, 1.95 * scale, '#53344c', 0.34);
+    return api.instance('w7_cherry', x, z, { scale, yaw: R() * TAU, tint: PINK[Math.floor(R() * 4)] });
+  };
   // along the avenue (south side), in the park, and a few by the school and the hall
   for (let x = -126; x < 122; x += 11) { if (Math.abs(x - 9) < 3 || Math.abs(x + 75) < 3 || Math.abs(x - 88) < 4) continue; cherry(x + (R() - 0.5) * 2, 18.6 + R() * 1.4); }
   for (let i = 0; i < 46; i++) { const x = -130 + R() * 250, z = 24 + R() * 20; if (Math.hypot(x - 10, z - 32) < 9) continue; if (Math.abs(z - (24 + x * 0.02)) < 2.5) continue; cherry(x, z); }
@@ -57921,6 +58157,7 @@ MOTTY_W7.buildSet = function (api, g) {
   const W = MOTTY_W7; W.blds = [];
   W.gfxBegin(api, g);
   W.paintGround(api);
+  mottyLane(api, { x0: -150, x1: 140, z: (W.ave.z0 + W.ave.z1) / 2, w: W.ave.z1 - W.ave.z0 - 0.8 }, [-75, 9, 88, -34], 5);
   W.gfxPaint(api);
   W.trees(api);
   W.cityProps(api);
@@ -60520,13 +60757,12 @@ MOTTY_W7.gfxPaint = function (api) {
   api.paint((ctx, P, S) => {
     const rect = (x0, z0, x1, z1, col, a) => { const p = P(x0, z0), q = P(x1, z1); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.fillRect(p[0], p[1], q[0] - p[0], q[1] - p[1]); ctx.globalAlpha = 1; };
     const blob = (x, z, rx, rz, col, a) => { const c = P(x, z); ctx.globalAlpha = a === undefined ? 1 : a; ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(c[0], c[1], rx * S, rz * S, 0, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; };
-    // ---- the avenue: a cooler road, pale kerbs, cream zebra bars, the yellow dashes again ----
-    const A = W.ave, mz = (A.z0 + A.z1) / 2;
+    // ---- the avenue: a cooler road, pale kerbs, cream zebra bars ----
+    const A = W.ave;
     rect(-150, A.z0, 140, A.z1, '#65707c');
     for (let i = 0; i < 500; i++) { const x = -150 + ((i * 97.13) % 290), z = A.z0 + 0.5 + ((i * 3.71) % (A.z1 - A.z0 - 1)); rect(x, z, x + 0.5, z + 0.05, '#5a6470', 0.5); }
     rect(-150, A.z0 - 0.1, 140, A.z0 + 0.38, '#ded6c4'); rect(-150, A.z1 - 0.38, 140, A.z1 + 0.1, '#ded6c4');
     rect(-150, A.z0 + 0.38, 140, A.z0 + 0.5, '#4e5864', 0.5); rect(-150, A.z1 - 0.5, 140, A.z1 - 0.38, '#4e5864', 0.5);
-    for (let x = -150; x < 140; x += 5) rect(x, mz - 0.11, x + 2.6, mz + 0.11, '#f2c43a');
     for (const cx of [-75, 9, 88, -34]) { rect(cx - 2.6, A.z0 + 0.5, cx + 2.6, A.z1 - 0.5, '#65707c'); for (let x = cx - 2.4; x < cx + 2.4; x += 0.8) rect(x, A.z0 + 0.7, x + 0.46, A.z1 - 0.7, '#efe3c9'); }
     // the sidewalks: warm paving with a darker joint every 1.6 m
     for (const Wk of [W.walkN, W.walkS]) { rect(-150, Wk.z0, 140, Wk.z1, '#e6dcc8'); for (let x = -150; x < 140; x += 1.6) rect(x, Wk.z0, x + 0.06, Wk.z1, '#cfc3ac', 0.8); rect(-150, (Wk.z0 + Wk.z1) / 2 - 0.03, 140, (Wk.z0 + Wk.z1) / 2 + 0.03, '#cfc3ac', 0.6); }
@@ -60697,10 +60933,11 @@ BurnsWorlds.register({
   bounds: [-150, -120, 160, 110],
   spawn: { x: MOTTY_W7.spawn.x, y: 0, z: MOTTY_W7.spawn.z, yaw: Math.PI },
   storyCam: { dist: 10.0 },
-  ground: { base: MOTTY_W7_GRASS, crack: 0, mottle: 0.12, res: 0.25, step: 3 },
+  ground: { ripples: true, base: MOTTY_W7_GRASS, crack: 0, mottle: 0.12, res: 0.25, step: 3 },
   ao: 'fast', drawDist: 150, crowdDist: 90, glowDist: 110,
   missions: MOTTY_W7_MISSIONS,
   build(api, g) {
+    mottyWoodland(api, '#537573', '#8593ae', 12);
     const W = MOTTY_W7;
     W.flags = { introDone: !!BurnsSave.flag(MOTTY_W7_ID, 'intro') };
     W.cine = null; W.allGroups = null; W.heldCards = null; W.cardQuiet = 0; W.introCine = null; W.todWant = 1; W.calmT = 0; W.partyNow = false; W.duskOn = false; W.duskList = null; W.posterGlows = null; W.posterA = null; W.zoomA = null; W.strollers = null;
@@ -61179,9 +61416,9 @@ MOTTY_W8.kitHide = function (api, kitId, x, z, build) {
 MOTTY_W8.kitHideInfo = g => { const H = MOTTY_W8.kitHides || {}, out = {}; for (const k in H) out[k] = H[k].visible; return out; };
 // trees and plants
 MOTTY_W8.tree = {
-  round(m, x, z, s, col) { m.color('#6a4a2e'); m.limb(x, 0, z, x + 0.1 * s, 2.2 * s, z, 0.2 * s, 0.13 * s, { seg: 6 }); m.color(col || '#3e8a46'); m.ball(x, 2.9 * s, z, 1.3 * s, { seg: 10, rings: 7 }); m.ball(x + 0.6 * s, 2.5 * s, z + 0.3 * s, 0.9 * s, { seg: 8, rings: 6 }); m.ball(x - 0.6 * s, 2.6 * s, z - 0.2 * s, 0.85 * s, { seg: 8, rings: 6 }); },
+  round(m, x, z, s, col) { m.color('#6a4a2e'); m.limb(x, 0, z, x + 0.1 * s, 2.2 * s, z, 0.2 * s, 0.13 * s, { seg: 6 }); m.color(col || '#3e8a46'); mottyCanopy(m, x, 2.9 * s, z, 1.3 * s); mottyCanopy(m, x + 0.6 * s, 2.5 * s, z + 0.3 * s, 0.9 * s); mottyCanopy(m, x - 0.6 * s, 2.6 * s, z - 0.2 * s, 0.85 * s); },
   bamboo(m, x, z, s, r) { r = r || mulberry32(Math.round(x * 13 + z * 7)); for (let i = 0; i < 7; i++) { const bx = x + (r() - 0.5) * 1.2, bz = z + (r() - 0.5) * 1.2, H = (3.5 + r() * 2.5) * s, lean = (r() - 0.5) * 0.5; m.color(i % 2 ? '#6aa848' : '#5a9a3e'); m.limb(bx, 0, bz, bx + lean, H, bz + lean * 0.4, 0.07 * s, 0.05 * s, { seg: 5 }); m.color('#3a7a2e'); for (let k = 0; k < 3; k++) m.ellipsoid(bx + lean * (0.6 + k * 0.15), H * (0.62 + k * 0.14), bz, 0.5 * s, 0.12 * s, 0.22 * s, { seg: 6, rings: 3 }); m.color('#4a8a38'); for (let k = 1; k < 4; k++) m.torus(bx + lean * k / 4, H * k / 4, bz + lean * 0.1 * k, 0.075 * s, 0.012, { seg: 6, tseg: 3 }); } },
-  pine(m, x, z, s, col, snow) { m.color('#5a3a24'); m.limb(x, 0, z, x, 1.0 * s, z, 0.18 * s, 0.13 * s, { seg: 5 }); for (let k = 0; k < 4; k++) { m.color(col || '#2e6a48'); m.cyl(x, (0.7 + k * 0.85) * s, z, (1.55 - k * 0.34) * s, 0.06, 1.25 * s, 9, { smooth: true }); if (snow) { m.color('#f4f8ff'); m.cyl(x, (1.15 + k * 0.85) * s, z, (1.08 - k * 0.27) * s, 0.04, 0.82 * s, 9, { smooth: true }); } } },
+  pine(m, x, z, s, col, snow) { m.color('#5a3a24'); m.limb(x, 0, z, x, 1.0 * s, z, 0.18 * s, 0.13 * s, { seg: 5 }); if (!snow) { m.push(); m.tf(x, 0, z); mottyEvergreen(m, s * 0.91, col || '#2e6a48'); m.pop(); return; } for (let k = 0; k < 4; k++) { m.color(col || '#2e6a48'); m.cyl(x, (0.7 + k * 0.85) * s, z, (1.55 - k * 0.34) * s, 0.06, 1.25 * s, 9, { smooth: true }); if (snow) { m.color('#f4f8ff'); m.cyl(x, (1.15 + k * 0.85) * s, z, (1.08 - k * 0.27) * s, 0.04, 0.82 * s, 9, { smooth: true }); } } },
   acacia(m, x, z, s) { m.color('#5a3a26'); m.limb(x, 0, z, x + 0.4 * s, 2.0 * s, z, 0.2 * s, 0.14 * s, { seg: 6 }); m.limb(x + 0.4 * s, 2.0 * s, z, x - 0.9 * s, 3.1 * s, z + 0.2 * s, 0.12 * s, 0.08 * s, { seg: 5 }); m.limb(x + 0.4 * s, 2.0 * s, z, x + 1.4 * s, 3.2 * s, z - 0.2 * s, 0.12 * s, 0.08 * s, { seg: 5 }); m.color('#748a40'); m.ellipsoid(x + 0.2 * s, 3.45 * s, z, 2.6 * s, 0.42 * s, 1.9 * s, { seg: 12, rings: 5 }); m.color('#8fa24e'); m.ellipsoid(x + 0.5 * s, 3.7 * s, z + 0.2 * s, 1.6 * s, 0.3 * s, 1.2 * s, { seg: 10, rings: 4 }); },
   cypress(m, x, z, s) { m.color('#5a3a24'); m.limb(x, 0, z, x, 0.6 * s, z, 0.14 * s, 0.12 * s, { seg: 5 }); m.color('#2a5a34'); m.ellipsoid(x, 2.6 * s, z, 0.7 * s, 2.4 * s, 0.7 * s, { seg: 10, rings: 7 }); },
   palm(m, x, z, s) { m.color('#a8784a'); m.limb(x, 0, z, x + 0.5 * s, 4.2 * s, z, 0.2 * s, 0.14 * s, { seg: 6 }); m.color('#3aa84a'); for (let k = 0; k < 6; k++) { const a = k / 6 * TAU; m.push(); m.tf(x + 0.5 * s, 4.2 * s, z, a, 0.5); m.ellipsoid(0, 0, 1.0 * s, 0.35 * s, 0.06 * s, 1.1 * s, { seg: 8, rings: 3 }); m.pop(); } },
@@ -61190,7 +61427,20 @@ MOTTY_W8.tree = {
 };
 // still water: a flat glossy sheet (the walk limits keep everybody on the bank)
 MOTTY_W8.water = function (api, x0, z0, x1, z1, col, glow) {
-  api.mesh((x0 + x1) / 2, (z0 + z1) / 2, m => { m.color(col, glow || 0.04).shine(3); m.box(0, 0.03, 0, x1 - x0, 0.04, z1 - z0); m.emissive(0).shine(0); return { cols: [] }; }, { noAO: true });
+  api.mesh((x0 + x1) / 2, (z0 + z1) / 2, m => {
+    const rgb = burnsRGB(col);
+    m.color(col, glow || 0.04).shine(3);
+    // Low, wind-combed water. Vary the reflection normals, keeping every
+    // vertex below the lights and clear of the promenade.
+    m.grid(19, 37, false, (i, j, o) => {
+      const wave = Math.sin(i * 3.7 + j * 2.4) * 0.58 + Math.cos(i + j * 1.7) * 0.42;
+      o.p[0] = (i / 18 - 0.5) * (x1 - x0); o.p[1] = 0.05; o.p[2] = (j / 36 - 0.5) * (z1 - z0);
+      o.n[0] = wave * 0.016; o.n[1] = 1; o.n[2] = wave * 0.077;
+      o.col = rgb.map(c => c * (0.97 + wave * 0.21));
+    });
+    m.emissive(0).shine(0);
+    return { cols: [] };
+  }, { noAO: true });
 };
 // a lamp: post, lantern head, a warm pool and a glow
 MOTTY_W8.lamp = function (api, x, z, col, o) {
@@ -69407,7 +69657,7 @@ BurnsWorlds.register({
   bounds: [-120, -280, 420, 60],
   spawn: { x: -1.6, y: 0.2, z: -16, yaw: Math.PI },
   storyCam: { dist: 9.6 },
-  ground: { base: '#f5f8fe', crack: 0, mottle: 0.08, res: 0.2, step: 3, height: (x, z) => MOTTY_W8H.height(x, z) },
+  ground: { winter: true, base: '#f5f8fe', crack: 0, mottle: 0.08, res: 0.2, step: 3, height: (x, z) => MOTTY_W8H.height(x, z) },
   ao: 'fast', drawDist: 150,
   missions: MOTTY_W8H_MISSIONS,
   build(api, g) {
@@ -69472,7 +69722,7 @@ BurnsWorlds.register({
   bounds: [-360, -220, 360, 340],
   spawn: { x: MOTTY_W8.depart.x - 1.6, y: 0, z: MOTTY_W8.depart.z + 4.0, yaw: Math.PI },
   storyCam: { dist: 10.2 },
-  ground: { base: MOTTY_W8_GRASS, crack: 0, mottle: 0.1, res: 0.4, step: 3 },
+  ground: { ripples: true, base: MOTTY_W8_GRASS, crack: 0, mottle: 0.1, res: 0.4, step: 3 },
   ao: 'fast', drawDist: 120, crowdDist: 80, glowDist: 140,
   missions: MOTTY_W8_MISSIONS,
   build(api, g) {
