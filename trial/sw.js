@@ -2,7 +2,7 @@
 // and it only ever touches those, so other apps on the same site keep theirs.
 const ROOT = new URL(self.registration.scope).pathname;
 const PREFIX = 'mottyo-' + ROOT + '|';
-const CACHE = PREFIX + '8772fcae3f';
+const CACHE = PREFIX + '41936cfc99';
 const VERSIONS = {"brady.glb":"d3d726d9f6","chinka.glb":"9a8cd97286","count.glb":"8bebbda0e4","daisy.glb":"fcab45592f","erma.glb":"2e6e03942a","henry.glb":"7be679f89b","livie.glb":"df1bd87edb","megan.glb":"df3e34261d","motty.glb":"a3b0ffede1","riley.glb":"ef9d12c270","tt.glb":"400707a528","tucker.glb":"1a2cce61b6","william.glb":"6f279f2a34","winston.glb":"3699d18441"};
 const SHELL = ["./index.html","./manifest.webmanifest","./picker/brady-5c5a141091.webp","./picker/chinka-a02a17e33f.webp","./picker/daisy-8a9970648b.webp","./picker/erma-d2537f913d.webp","./picker/henry-a230565221.webp","./picker/livie-af7ea53dfe.webp","./picker/megan-7f4ce72e4e.webp","./picker/motty-6f3588e9eb.webp","./picker/riley-3a66d59c8c.webp","./picker/tt-547025986f.webp","./picker/winston-17b2731508.webp","./icon-180.png","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./title-porch.webp","./ending-gift.webp","./models/brady.glb.gz","./models/chinka.glb.gz","./models/count.glb.gz","./models/daisy.glb.gz","./models/erma.glb.gz","./models/henry.glb.gz","./models/livie.glb.gz","./models/megan.glb.gz","./models/motty.glb.gz","./models/riley.glb.gz","./models/tt.glb.gz","./models/tucker.glb.gz","./models/william.glb.gz","./models/winston.glb.gz","./models/index.json","./models/versions.json"];
 self.addEventListener('install', e => {

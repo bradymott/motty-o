@@ -155,15 +155,55 @@ const Save = {
     let d = null;
     try { const raw = localStorage.getItem(this.key); if (raw) d = JSON.parse(raw); } catch (e) { d = null; }
     const def = this.defaults();
-    if (!d || typeof d !== 'object') d = def;
-    for (const k in def) if (d[k] === undefined) d[k] = def[k];
+    if (!this.record(d)) d = def;
+    this.repair(d, def);
     for (const k in def.settings) if (d.settings[k] === undefined) d.settings[k] = def.settings[k];
     for (const k in def.look) if (d.look[k] === undefined) d.look[k] = def.look[k];
     this.data = d;
     return d;
   },
+  record(v) { return !!v && typeof v === 'object' && !Array.isArray(v); },
+  repair(data, defaults) {
+    for (const k in defaults) {
+      if (data[k] === undefined || (this.record(defaults[k]) && !this.record(data[k]))) data[k] = defaults[k];
+    }
+  },
   save() {
-    try { localStorage.setItem(this.key, JSON.stringify(this.data)); } catch (e) { /* storage unavailable */ }
+    // Storage writes are atomic. Never clear a previous save to make room.
+    try {
+      localStorage.setItem(this.key, JSON.stringify(this.data));
+      this.storageIssue = null;
+      return true;
+    } catch (error) {
+      if (error.name === 'QuotaExceededError' && this.saveWithoutNewPhotos()) {
+        this.storageIssue = 'photos';
+        return true;
+      }
+      this.storageIssue = 'save';
+      return false;
+    }
+  },
+  saveWithoutNewPhotos() {
+    // Discard only optional JPEGs from the serialized copy, newest first.
+    // Keep sticker IDs, dates, medals and the full in-memory album. A later
+    // save can write every image if the player has freed some space.
+    const m = this.data?.motty;
+    if (!this.record(m?.album)) return false;
+    const album = { ...m.album };
+    const ids = Object.keys(album).filter(k => album[k]?.img);
+    const compact = { ...this.data, motty: { ...m, album } };
+    for (let batch = 1; ids.length; batch *= 2) {
+      for (let i = 0; i < batch && ids.length; i++) {
+        const key = ids.pop();
+        album[key] = { ...album[key] };
+        delete album[key].img;
+      }
+      try {
+        localStorage.setItem(this.key, JSON.stringify(compact));
+        return true;
+      } catch (error) { if (error.name !== 'QuotaExceededError') break; }
+    }
+    return false;
   },
   reset() { this.data = this.defaults(); this.save(); }
 };
@@ -3589,8 +3629,8 @@ const BurnsSave = {
     if (!Save.data) Save.load();
     let d = Save.data.burns;
     const def = this.defaults();
-    if (!d || typeof d !== 'object') { d = def; Save.data.burns = d; }
-    for (const k in def) if (d[k] === undefined) d[k] = def[k];
+    if (!Save.record(d)) { d = def; Save.data.burns = d; }
+    Save.repair(d, def);
     for (const k in def.settings) if (d.settings[k] === undefined) d.settings[k] = def.settings[k];
     if (!d.unlocked[BURNS_WORLD_ORDER[0]]) d.unlocked[BURNS_WORLD_ORDER[0]] = true;
     if (this._migrated !== d) {   // once per loaded save
@@ -16972,8 +17012,8 @@ const MottySave = {
     if (!Save.data) Save.load();
     let d = Save.data.motty;
     const def = this.defaults();
-    if (!d || typeof d !== 'object') { d = def; Save.data.motty = d; }
-    for (const k in def) { const obj = def[k] !== null && typeof def[k] === 'object'; if (d[k] === undefined || (obj && (d[k] === null || typeof d[k] !== 'object'))) d[k] = def[k]; }
+    if (!Save.record(d)) { d = def; Save.data.motty = d; }
+    Save.repair(d, def);
     if ('wardrobe' in d) delete d.wardrobe;   // (an older save's dress-up choices: ignored, see above)
     if (!(d.v >= 2)) d.v = 2;   // v1 -> v2: only new, empty sections
     return d;
@@ -16982,7 +17022,12 @@ const MottySave = {
   // the selected character (a MOTTY_CAST id), or null before the first choice
   character() { const c = this.get().character; return c && MottyCast.get(c) ? c : null; },
   setCharacter(id) { if (!MottyCast.get(id)) return false; this.get().character = id; this.save(); return true; },
-  world(id) { const W = this.get().worlds; return W[id] || (W[id] = { done: false, assisted: false, scores: {} }); },
+  world(id) {
+    const W = this.get().worlds;
+    if (!Save.record(W[id])) W[id] = { done:false, assisted:false, scores:{} };
+    if (!Save.record(W[id].scores)) W[id].scores = {};
+    return W[id];
+  },
   // campaign state of a world: 'done' | 'open' | 'locked' | 'soon' (unlocked but not built yet)
   worldState(id) {
     if (this.world(id).done || BurnsSave.get().worldDone[id]) return 'done';
@@ -19112,7 +19157,7 @@ for (const id in MOTTY_MODELS) BURNS_SKINACTOR.FILES[id] = id;
     // Size on screen matters more than distance on a long lens. Keep shadows on
     // the sealed base mesh. Only the colour pass pays for smoother silhouettes.
     const reach = cam ? clamp(3.62 / cam.fov, 3, 8) : 0;
-    if (R.pass !== 'shadow' && MOTTY_MODELS[this.kind] && A.closeGeo && ch0 && !BurnsGL.lite && BurnsGL.Q?.bump &&
+    if (R.pass !== 'shadow' && MOTTY_MODELS[this.kind] && A.closeGeo && ch0 && ch0.groupDetail !== 'base' && !BurnsGL.lite && BurnsGL.Q?.bump &&
         (R.baking || (cam && (ch0.x - cam.x) ** 2 + (ch0.z - cam.z) ** 2 < reach * reach))) {
       const S = this.S;
       R.skinW(A.closeGeo, S.palette, S.nb, tint || S.tint, S.face, rim === undefined ? 0.35 : rim);
@@ -19655,6 +19700,7 @@ const MottyControls = {
     // round candy buttons (flat and matte with the look record's hud.flat)
     const flat = BurnsLook.get(null).hud.flat;
     const btn = (b, held, label, col, o) => {
+      if (!b || !(b.r > 5)) return; // Some minigames park unused controls offscreen at radius 1.
       o = o || {};
       ctx.save(); ctx.translate(b.x, b.y); const k = held ? 0.92 : 1; ctx.scale(k, k);
       ctx.globalAlpha = o.dim ? 0.7 : 1;
@@ -20311,7 +20357,12 @@ class MottySelectScene {
     }
     ctx.fillStyle = 'rgba(255,255,255,0.8)';
     for (const f of this.snow) { const x = ((f[0] * W + Math.sin(this.t * 0.7 + f[1] * 9) * 12) % W + W) % W, y = ((f[1] + this.t * 0.04 * f[2]) % 1) * H; ctx.beginPath(); ctx.arc(x, y, 1.4 + f[2] * 1.4, 0, TAU); ctx.fill(); }
-    { const tt = this.o.from === 'change' ? 'CHANGE CHARACTER' : 'WHO\'S PLAYING?'; ctx.save(); ctx.font = `24px ${FONT_DISPLAY}`; const tw = ctx.measureText(tt).width; ctx.restore(); BurnsUIKit.title(ctx, tt, S.l + 8 + tw / 2, S.t + 22, 24); }
+    const heading = this.o.from === 'change' ? 'CHANGE CHARACTER' : "WHO'S PLAYING?";
+    const available = (this.ui[1]?.x ?? W - S.r) - S.l - 24;
+    const size = BurnsUI.fitSize(ctx, heading, 24, available);
+    ctx.save(); ctx.font = `${size}px ${FONT_DISPLAY}`;
+    const tw = ctx.measureText(heading).width; ctx.restore();
+    BurnsUIKit.title(ctx, heading, S.l + 8 + tw / 2, S.t + 22, size);
     if (MottyPortraits.pending) {
       BurnsUI.text(ctx, 'Loading…', W / 2, H / 2, 20, '#ffffff');
       return;
@@ -20332,14 +20383,21 @@ class MottySelectScene {
     const c = this.current(), hb = this.hero;
     ctx.save(); ctx.shadowColor = 'rgba(0,20,60,0.35)'; ctx.shadowBlur = 16; ctx.shadowOffsetY = 4;
     ctx.fillStyle = '#ffffff'; burnsRR(ctx, hb.x, hb.y, hb.w, hb.h, 20); ctx.fill(); ctx.restore();
-    const portraitH = Math.max(80, hb.h - 150), pw = hb.w - 20;
-    MottyPortraits.draw(ctx, c.id, hb.x + (hb.w - pw) / 2, hb.y + 10, pw, portraitH, 'full', shade(c.col, 0.55));
-    let y = hb.y + portraitH + 30;
-    BurnsUI.text(ctx, c.name.toUpperCase(), hb.x + hb.w / 2, y, BurnsUI.fitSize(ctx, c.name.toUpperCase(), 24, hb.w - 20), c.col, { stroke: false });
-    y += 22;
-    BurnsUI.text(ctx, '★ ' + c.powerName + ' ★', hb.x + hb.w / 2, y, BurnsUI.fitSize(ctx, c.powerName, 15, hb.w - 50, true), '#d88a00', { ui: true, stroke: false });
-    y += 19;
-    BurnsUI.textLines(ctx, c.powerText, hb.x + hb.w / 2, y, 14, '#2a3a5a', hb.w - 24, 2, { ui: true, stroke: false });
+    // When Safari's bars shorten the viewport, put the portrait next to
+    // the copy. Reserve the button and the second line before sizing the art.
+    const short = hb.h < 235, button = this.ui[0];
+    const pw = short ? hb.w * .33 : hb.w - 20;
+    const portraitH = short ? button.y - hb.y - 18 : hb.h - 165;
+    MottyPortraits.draw(ctx, c.id, hb.x + 10, hb.y + 10, pw, portraitH, 'full', shade(c.col, 0.55));
+    const left = hb.x + (short ? pw + 16 : 12), width = hb.x + hb.w - left - 12;
+    const cx = left + width / 2;
+    const name = c.name.toUpperCase(), power = '★ ' + c.powerName + ' ★';
+    let y = short ? hb.y + 10 + portraitH * .19 : hb.y + portraitH + 30;
+    BurnsUI.text(ctx, name, cx, y, BurnsUI.fitSize(ctx, name, short ? 19 : 24, width), c.col, { stroke:false });
+    y += short ? 21 : 23;
+    BurnsUI.text(ctx, power, cx, y, BurnsUI.fitSize(ctx, power, short ? 14 : 15, width, true), '#b06100', { ui:true, stroke:false });
+    y += short ? 18 : 20;
+    BurnsUI.textLines(ctx, c.powerText, cx, y, short ? 12 : 14, '#2a3a5a', width, short ? 4 : 2, { ui:true, stroke:false });
     this.ui[0].label = 'PLAY AS ' + c.name.toUpperCase();
     BurnsUIKit.drawButtons(ctx, this.ui);
   }
@@ -20762,19 +20820,24 @@ class MottyCampaignScene {
   layout() {
     const W = Game.cssW, H = Game.cssH, S = BurnsUI.safe(), n = MOTTY_CAMPAIGN.length;
     const span = W - S.l - S.r, tall = this.tall = span < 540 && H > W;
-    const x0 = S.l + 40, x1 = W - S.r - 40, ym = S.t + (tall ? 148 : 108);
+    // Short landscape viewports still need room below the trail for the
+    // story and a full-height Play button, clear of the home indicator.
+    const usable = H - S.t - S.b;
+    const compact = !tall && usable < 310;
+    const x0 = S.l + 40, x1 = W - S.r - 40;
+    const ym = S.t + (tall ? 148 : compact ? clamp(usable - 163, 79, 102) : 108);
     // A winding path gives each stop a full touch target on upright phones.
     const row = Math.min(85, H * 0.105);
     this.nodes = MOTTY_CAMPAIGN.map((w, i) => {
       const r = Math.floor(i / 3), col = r % 2 ? 2 - i % 3 : i % 3;
       return { w, i, x: x0 + (x1 - x0) * (tall ? col / 2 : i / (n - 1)),
-        y: ym + (tall ? r * row : Math.sin(i * 1.3) * 19),
-        r: tall ? Math.min(28, row * 0.36) : Math.min(26, (x1 - x0) / (n - 1) * 0.36),
+        y: ym + (tall ? r * row : Math.sin(i * 1.3) * (compact ? 10 : 19)),
+        r: tall ? Math.min(28, row * 0.36) : Math.min(compact ? 22 : 26, (x1 - x0) / (n - 1) * 0.36),
         state: MottySave.worldState(w.id), found: MottyPresents.count(w.id), total: MottyPresents.total(w.id) };
     });
     this.progress = MottyPresents.overall();
     this.portraits = [...new Set([MottySave.character() || 'motty', ...MOTTY_CAMPAIGN.map(w => w.featured).filter(id => MottyCast.get(id))])];
-    const py = ym + (tall ? 2 * row + 46 : 52), ph = H - py - S.b - 6;
+    const py = ym + (tall ? 2 * row + 46 : compact ? 39 : 52), ph = H - py - S.b - 6;
     this.panel = { x: S.l + 4, y: py, w: span - 8, h: ph };
     const P = this.panel, bw = tall ? P.w - 28 : Math.min(230, P.w * 0.3);
     this.playBtn = { x: P.x + P.w - bw - 14, y: P.y + P.h - 64, w: bw, h: 54, label: 'PLAY', primary: true, size: 20, fn: () => this.play() };
@@ -20861,17 +20924,27 @@ class MottyCampaignScene {
     const P = this.panel, w = MOTTY_CAMPAIGN[this.sel], st = this.nodes[this.sel].state;
     BurnsUIKit.panel(ctx, P.x, P.y, P.w, P.h);
     const B = this.playBtn, feat = MottyCast.get(w.featured);
-    const pr = feat && !this.tall && P.w > 610 ? Math.min(P.h - 20, 126) : 0;
+    const concise = !this.tall && P.h < 143;
+    const pr = feat && !this.tall && !concise && P.w > 610 ? Math.min(P.h - 20, 126) : 0;
     if (pr) MottyPortraits.draw(ctx, feat.id, P.x + 12, P.y + 10, pr * 0.8, pr, feat.kind === 'dog' ? 'full' : 'bust', shade(feat.col, 0.6));
     const tx = P.x + 16 + (pr ? pr * 0.8 + 10 : 0), tw = (this.tall ? P.x + P.w : B.x) - tx - 14;
-    BurnsUI.text(ctx, BurnsWorlds.label(w.id).toUpperCase(), tx, P.y + 20, 13, '#ffd23a', { align: 'left', stroke: false });
-    const titleY = P.y + 44;
-    BurnsUI.text(ctx, w.title.toUpperCase(), tx, titleY, BurnsUI.fitSize(ctx, w.title.toUpperCase(), 22, tw), '#ffffff', { align: 'left' });
-    const where = (this.tall || tw < 380 ? '' : feat ? feat.name + ' · ' : 'The whole family · ') + w.where;
-    BurnsUI.text(ctx, where, tx, P.y + 68, BurnsUI.fitSize(ctx, where, 13, tw, true), '#c3d9ff', { align: 'left', ui: true, stroke: false });
-    ctx.save(); ctx.font = `600 14px ${FONT_UI}`; ctx.fillStyle = '#fff6d8'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    const story = BurnsUI.wrap(ctx, w.story, tw);
-    story.slice(0, this.tall ? 5 : 3).forEach((l, i) => ctx.fillText(l, tx, P.y + 84 + i * 19)); ctx.restore();
+    const label = BurnsWorlds.label(w.id).toUpperCase();
+    const where = (this.tall || tw < 380 || concise ? '' : feat ? feat.name + ' · ' : 'The whole family · ') + w.where;
+    BurnsUI.text(ctx, label, tx, P.y + (concise ? 16 : 20), 13, '#ffd23a', { align:'left', stroke:false });
+    const titleY = P.y + (concise ? 37 : 44), offset = concise ? 86 : 0;
+    BurnsUI.text(ctx, w.title.toUpperCase(), tx, titleY, BurnsUI.fitSize(ctx, w.title.toUpperCase(), concise ? 19 : 22, tw), '#ffffff', { align:'left' });
+    BurnsUI.text(ctx, where, tx + offset, P.y + (concise ? 16 : 68), BurnsUI.fitSize(ctx, where, 13, tw - offset, true), '#c3d9ff', { align:'left', ui:true, stroke:false });
+    const storyY = concise ? 53 : 84;
+    const space = (this.tall ? B.y - P.y : P.h) - storyY - 5;
+    ctx.save(); ctx.fillStyle = '#fff6d8'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    let story, font = 14;
+    for (; font >= 12; font--) {
+      ctx.font = `600 ${font}px ${FONT_UI}`;
+      story = BurnsUI.wrap(ctx, w.story, tw);
+      if (story.length * (font + 3) <= space || font === 12) break;
+    }
+    story.slice(0,Math.floor(space / (font + 3))).forEach((l, i) => ctx.fillText(l, tx, P.y + storyY + i * (font + 3)));
+    ctx.restore();
     const N = this.nodes[this.sel], cy = B.y - 43;
     if (this.tall) {
       // Use the same transparent portraits as selection. Short screens keep
@@ -20905,7 +20978,11 @@ class MottyCampaignScene {
     }
     B.label = st === 'locked' ? 'LOCKED' : st === 'soon' ? 'COMING SOON' : st === 'done' ? 'PLAY AGAIN' : 'PLAY';
     B.disabled = st === 'locked' || st === 'soon'; B.primary = !B.disabled;
-    if (st === 'locked') BurnsUI.text(ctx, 'Finish ' + BurnsWorlds.label(MOTTY_CAMPAIGN[Math.max(0, this.sel - 1)].id) + ' first', B.x + B.w / 2, B.y - 52, 12, '#ffd0d0', { ui: true, stroke: false });
+    if (st === 'locked') {
+      const hint = 'Finish ' + BurnsWorlds.label(MOTTY_CAMPAIGN[Math.max(0, this.sel - 1)].id) + ' first';
+      const hintY = this.tall ? B.y - 16 : Math.max(P.y + 16, B.y - 35);
+      BurnsUI.text(ctx, hint, B.x + B.w / 2, hintY, BurnsUI.fitSize(ctx,hint,12,B.w,true), '#ffd0d0', { ui:true, stroke:false });
+    }
     // the character chip
     const cc = MottyCast.get(cid), chip = this.ui[2];
     chip.label = '';
@@ -21909,6 +21986,13 @@ const MottyPopups = {
     const D = g.mottyDone;
     if (D && free) { D.age += dt; if (D.age > D.dur) g.mottyDone = null; }
     else if (D && D.age > 0.8) g.mottyDone = null;   // seen, and now a cutscene or a chat takes over: it does not come back after
+    // Wait for a clear HUD. Save may be called many times per reward.
+    if (free && !D && !g.mottyHelp && Save.storageIssue !== this.lastStorageIssue) {
+      if (Save.storageIssue === 'save') this.help(g, 'Could not save. Keep the game open and check device storage.');
+      else if (Save.storageIssue === 'photos') this.help(g, 'Low storage. Progress saved, but some photos could not fit.');
+      else if (this.lastStorageIssue) this.help(g, 'Progress saved again.');
+      this.lastStorageIssue = Save.storageIssue;
+    }
     const Hp = g.mottyHelp;
     if (Hp && !(g.mottyDone && free)) { Hp.age += dt; if (Hp.age > Hp.dur) g.mottyHelp = null; }
     // the world title card: once per place per session (a world's load and its opening cutscene both ask for it)
@@ -26760,14 +26844,18 @@ class MottyRace extends MottyActivity {
     // GO: hold to urge (uses energy); the assist holds it for you in the stretch
     const cap = (1 + 0.5 * this.form) * (this.assisted ? 1.7 : 1), auto = this.assisted && (stretch || f > 0.62) && me.E > 0.02;
     this.autoGo = auto;
-    let urge = running && this.breakDone && (I.go || auto) && me.E > 0.005;
+    // In assisted runs keep a finishing kick even if a young rider holds GO
+    // from the bell. Use the same energy budget and speed as an ordinary sprint.
+    const sprint = 6.2 * cap;
+    const reserve = this.assisted && !auto && f < .62 ? Math.min(.8, .38 * D / (B * sprint)) : 0;
+    const urge = running && this.breakDone && (I.go || auto) && me.E > Math.max(.005, reserve);
     // the rubber band (Family Mode: always): rivals far ahead ease, rivals far behind press on
     for (const r of this.runners) {
       if (!running) { r.vt = Math.min(r.v, 7); continue; }
       if (r.me) {
         const tired = me.E <= 0.005;
         r.vt = !this.breakDone ? 0 : urge ? B * (1.085 + 0.02 * this.form) : tired && f > 0.25 ? B * 0.968 : B * (1.0 + 0.012 * this.form);
-        if (urge) me.E = Math.max(0, me.E - dt / (6.2 * cap)); else me.E = Math.min(1, me.E + dt * 0.012);
+        if (urge) me.E = Math.max(0, me.E - dt / sprint); else me.E = Math.min(1, me.E + dt * 0.012);
         if (r.boost > 0) { r.boost -= dt; r.vt += 1.6; }
         continue;
       }
@@ -26788,6 +26876,7 @@ class MottyRace extends MottyActivity {
     // lanes: the stick moves you in and out; rivals hug the rail and swing out to pass
     const dMin = this.course.d0 + 0.75, dMax = this.course.d0 + this.course.width - 0.75;
     me.dWant = clamp(me.dWant + I.sx * 4.2 * dt, dMin, dMax);
+    if (this.assisted) me.steerRest = Math.abs(I.sx) > .05 ? 0 : (me.steerRest || 0) + dt;
     for (const r of this.runners) {
       // blocked by a horse just ahead in the same lane: match its speed (and the AI looks for room)
       let block = null;
@@ -26795,6 +26884,19 @@ class MottyRace extends MottyActivity {
       if (block) {
         r.vt = Math.min(r.vt, block.v + 0.1);
         if (!r.me && !r.held && running) { const outFree = !this.runners.some(o => o !== r && Math.abs(o.run - r.run) < 3 && Math.abs(o.d - (r.d + 1.3)) < 0.9); r.dWant = clamp(outFree ? r.d + 1.3 : r.d - 1.3, dMin, dMax); }
+        // An assisted rider can be boxed in for the entire stretch. Look
+        // for one clear lane, yielding to the stick and the scripted gap.
+        if (r.me && running && this.assisted && r.steerRest > .6 && this.moment?.kind !== 'gap' &&
+            Math.abs(r.d - r.dWant) < .15 && (r.nextPass || 0) <= this.raceT) {
+          r.nextPass = this.raceT + .5;
+          for (const side of [-1, 1]) {
+            const lane = r.d + side * 1.4;
+            if (lane < dMin || lane > dMax) continue;
+            if (this.runners.some(o => o !== r && Math.abs(o.run - r.run) < 3.6 && Math.abs(o.d - lane) < 1.05)) continue;
+            r.dWant = lane;
+            break;
+          }
+        }
         if (r.me && running && this.blockCd <= 0 && urge) { this.say('BLOCKED! STEER AROUND!', 1.3); this.blockCd = 3; }
       } else if (!r.me && !r.held && running && r.run > 40) {
         // drift back toward the rail when there is room
@@ -29569,11 +29671,16 @@ MottyKit.register('sort', {
         if (A.over > 0.5) { const score = clamp(1 - A.mistakes * 0.07 - A.misses * 0.05, 0.25, 1); MottyKit.finish(A, score, { stats: A.total + ' sorted · ' + (A.mistakes ? A.mistakes + (A.mistakes === 1 ? ' oops' : ' oopses') : 'no mistakes!'), line: d.lines && (A.mistakes ? d.lines.ok : d.lines.clean) }); }
       }
     }
-    // demo: the first loose item to its bin
+    // The camera can still be settling as the first pages fly in.
     const L = A.items.find(I => (I.st === 'rest' || I.st === 'fly') && I.held === null);
     if (L && d.mode !== 'catch') { const o1 = MottyKit.project(g, L.mv.x, L.mv.y + 0.05, L.mv.z), B = d._bins.find(B => B.def.id === L.it.bin), o2 = B && MottyKit.project(g, B.def.at[0], B.def.at[1] + 0.1, B.def.at[2]); A.demo = o1 && o2 ? { kind: 'drag', x: o1.x, y: o1.y, x2: o2.x, y2: o2.y, until: 3.5 } : null; }
     else if (d.mode === 'catch' && L) { const o = MottyKit.project(g, L.mv.x, d.catchLine[0][1] + 0.5, L.mv.z); A.demo = o ? { kind: 'drag', x: o.x - 80, y: o.y + 40, x2: o.x, y2: o.y + 40, until: 3 } : null; }
     else A.demo = null;
+    // Wait until both the page and destination are visible before showing a
+    // gesture. Clamping a hidden page to the screen edge teaches a bad drag.
+    const hand = A.demo;
+    if (hand && (Math.min(hand.x, hand.x2, hand.y, hand.y2) < 0 ||
+        Math.max(hand.x, hand.x2) > Game.cssW || Math.max(hand.y, hand.y2) > Game.cssH)) A.demo = null;
   },
   step(A, I, dt) {
     const d = A.def, g = A.g, mv = I.mv;
@@ -35860,15 +35967,24 @@ const MOTTY_W0_MISSIONS = [
 /* ---------------- the props the quests own (built with the world) ---------------- */
 MOTTY_W0.buildQuests = function (api, g) {
   const W = MOTTY_W0, hd = W.house.d / 2;
-  // The three wet impressions by the mat are drawn with the morning trail in drawBoots.
+  // The mat and the door overlap the reach of two LOOK prompts. Reserve
+  // their actual footprints for Erma's chores, with LOOK available again
+  // immediately after each chore. The toy is just east of the door.
+  const matZ = -hd + 1.1, doorZ = -hd - .9;
+  const onMat = g => Math.abs(g.player.x - W.door.x) <= .96 && Math.abs(g.player.z - matZ) <= .55;
+  const atDoor = g => Math.abs(g.player.x - W.door.x) <= .44 && Math.abs(g.player.z - doorZ) <= .76;
+  const wiping = g => g.missions.state('wipe') === 'active';
+  const shutting = g => g.missions.state('door') === 'active';
   for (const C of MOTTY_W0_CLUES) {
-    api.interact({ x: C.x, z: C.z, r: 1.9, label: 'LOOK', when: gg => gg.missions.state('clues') === 'active' && !gg.flag('clue:' + C.id), fn: gg => W.findClue(gg, C) });
+    api.interact({ x:C.x, z:C.z, r:1.9, label:'LOOK',
+      when: g => g.missions.state('clues') === 'active' && !g.flag('clue:' + C.id) &&
+        !(C.id === 'prints' && wiping(g) && onMat(g)) &&
+        !(C.id === 'toy' && shutting(g) && atDoor(g)),
+      fn: g => W.findClue(g,C) });
   }
-  // the squeaky toy sits on the porch, just outside the door (where he trod on it)
-  W.toyMv.x = -1.8; W.toyMv.z = -6.6; W.toyMv.y = W.HH + 0.2;
-  // the doormat (WIPE), the door (SHUT), the pie (PEEK), the boat sign (READ), Chinka-O (WAKE is her prompt)
-  api.interact({ x: W.door.x, z: -hd + 1.1, r: 1.3, label: 'WIPE', when: gg => !gg.missions.isDone('wipe'), fn: gg => W.wipeFeet(gg) });
-  api.interact({ x: W.door.x, z: -hd - 0.9, r: 1.7, label: 'SHUT', when: gg => !gg.missions.isDone('door') && gg.missions.state('door') === 'active', fn: gg => W.shutDoor(gg) });
+  W.toyMv.x = -1.8; W.toyMv.z = -6.6; W.toyMv.y = W.HH + .2;
+  api.interact({ x:W.door.x, z:matZ, r:1.3, label:'WIPE', when:wiping, fn:g=>W.wipeFeet(g) });
+  api.interact({ x:W.door.x, z:doorZ, r:1.7, label:'SHUT', when:shutting, fn:g=>W.shutDoor(g) });
   api.interact({ x: 6.2, z: 2.3, r: 1.6, label: 'PEEK', fn: gg => W.peekPie(gg) });
   api.interact({ x: 4.6, z: 3.2, r: 1.2, label: 'LOOK', when: gg => gg.missions.state('clues') !== 'active', fn: gg => gg.say({ name: 'THE MUGS' }, ['"THE BOSS." That one is Erma-O\'s.', '"WORLD\'S OKAYEST BOSS." That one is Motty-O\'s. He bought it himself.']) });
   api.interact({ x: W.dock.x + 2.2, z: W.dock.z - 7.4, r: 2.4, label: 'READ', fn: gg => { gg.say({ name: 'THE SIGN' }, ['"TT-O\'S BOAT IS AT LAKE GEORGE (FOR SOME REASON)."', 'She lives on a lake. The boat lives on a different lake.']); W.meta.sticker(gg, 'w0_lake_george'); } });
@@ -36384,7 +36500,7 @@ MOTTY_W0.chaseCountdown = function (g) {
 MOTTY_W0.chaseReset = function (g) {
   const W = MOTTY_W0, C = W.CHASE;
   W.chaseEndT = 0; W.chaseOut = null;
-  W.chase = { on: false, run: false, s: 0, P: 0, x: W.hillTop.x, vx: 0, z: W.hillTop.z - 2.6, speed: 0, boostT: 0, hitT: 0, t: 0, hits: 0, boosts: 0, nextRow: 22, grabT: 0, ready: false, auto: (W.chase && W.chase.auto) || false, gx: W.hillTop.x, gz: W.hillTop.z - 2.6 - C.gap0, wraps: 0, fp: W.chase ? W.chase.fp : true, count: 0, tauntT: 4, steerT: 0 };
+  W.chase = { on: false, run: false, s: 0, P: 0, x: W.hillTop.x, vx: 0, z: W.hillTop.z - 2.6, speed: 0, boostT: 0, hitT: 0, t: 0, hits: 0, boosts: 0, nextRow: 22, grabT: 0, ready: false, auto: (W.chase && W.chase.auto) || false, gx: W.hillTop.x, gz: W.hillTop.z - 2.6 - C.gap0, wraps: 0, fp: W.chase ? W.chase.fp : true, count: 0, tauntT: 4, steerT: 0, steering: 0 };
   for (const it of W.pool) { it.on = false; it.mv.visible = false; }
   for (const mv of W.farHills || []) { mv.z = mv.pz = mv.baseZ; }
   W.grabReady = false;
@@ -36431,7 +36547,14 @@ MOTTY_W0.chaseUpdate = function (g, dt) {
   // closing in: progress drives the gap (rubber band), so a casual run takes about a minute
   // steering keeps you in it: a sled nobody steers drifts back (that is the only way to run out of lake)
   if (Math.abs(sx) > 0.2) S.steerT = 4; else if (S.steerT > 0) S.steerT -= dt;
-  if (!S.ready) S.P = clamp(S.P + dt * C.rate * (S.auto ? 1.25 : S.steerT > 0 ? 1 : 0.6), 0, 1);
+  if (!S.ready) {
+    // Keep a bad run of random banks from erasing a minute of steering.
+    // Only active driving earns this floor. An idle sled can still fall behind.
+    if (S.steerT > 0 || S.auto) S.steering += dt;
+    const progress = dt * C.rate * (S.auto ? 1.25 : S.steerT > 0 ? 1 : .6);
+    const floor = S.steering * C.rate - Math.max(0, S.hits - S.boosts) * C.hitP;
+    S.P = Math.min(1, Math.max(S.P + progress, floor));
+  }
   const gap = S.ready ? 0.2 : 3 + C.gap0 * (1 - S.P);
   S.gz = S.z - gap;
   const weave = S.ready ? S.x + 2.3 : clamp(L.x0 + (L.x1 - L.x0) * (0.5 + 0.32 * Math.sin(S.t * 0.35) * Math.cos(S.t * 0.13)), L.x0 + 2, L.x1 - 2);
@@ -44986,7 +45109,9 @@ MOTTY_W3.next = function (g) {
   if (W._nx) return undefined;
   let T; W._nx = true; try { T = MottyNext.target(g); } finally { W._nx = false; }
   const H = W.house, p = g.player, inside = (x, z, m) => x > H.x0 - m && x < H.x1 + m && z > H.z0 - m && z < H.z1 + m;
-  if (!T || !inside(T.x, T.z, 0) || inside(p.x, p.z, 1.0)) return undefined;   // (in a doorway: already in)
+  // Keep the marker on the doorway until the player clears the wall.
+  // On the porch a turn toward the kitchen can hit the siding instead.
+  if (!T || !inside(T.x, T.z, 0) || inside(p.x, p.z, -.4)) return undefined;
   const F = W.frontDoor, B = W.backDoor, back = Math.hypot(B.x - p.x, B.z - p.z) < Math.hypot(F.x - p.x, F.z - p.z), D = back ? B : F;
   return { x: D.x, z: D.z + (back ? 1.2 : -1.2), y: 1.2, label: 'Inside: ' + (T.label || 'the next job'), via: T };
 };
@@ -54047,7 +54172,18 @@ MOTTY_W5.CHASE_PATH = [[24, -21.5], [34, -24], [38, -32], [34, -40], [22, -45], 
 
 MOTTY_W5.buildFinale = function (api) {
   const W = MOTTY_W5;
-  W.grabPrompt = api.interact({ x: 0, z: 0, r: 99, label: 'GRAB!', when: gg => { const S = W.chase; if (!S || !W.chaseOn || gg.cine || S.drops >= 3) return false; const gr = W.actor(gg, 'grabber'); if (!gr) return false; if (Math.hypot(gr.x - gg.player.x, gr.z - gg.player.z) > 2.8) return false; W.grabPrompt.x = gg.player.x; W.grabPrompt.z = gg.player.z; return true; }, fn: gg => W.chaseDrop(gg, true) });
+  W.grabPrompt = api.interact({ x: 0, z: 0, r: 99, label: 'GRAB!', when: gg => {
+    const S = W.chase;
+    if (!S || !W.chaseOn || gg.cine || S.drops >= 3) return false;
+    const gr = W.actor(gg, 'grabber'); if (!gr) return false;
+    const distance = Math.hypot(gr.x - gg.player.x, gr.z - gg.player.z);
+    // Keep a tap on a visible GRAB valid across slow frames as the carpet
+    // pulls away. Never acquire the prompt at the extended distance.
+    if (distance <= 2.8) S.grabUntil = S.t + .2;
+    else if (distance > 3.7 || !(S.t <= S.grabUntil)) return false;
+    W.grabPrompt.x = gg.player.x; W.grabPrompt.z = gg.player.z;
+    return true;
+  }, fn: gg => W.chaseDrop(gg, true) });
   // presents he dropped last time that nobody picked up are still on the grass
   for (const P of MOTTY_W5_GIFTS) if (P.where === 'chase') { const at = BurnsSave.flag(MOTTY_W5_ID, 'dropped:' + P.id); if (at && !MottyPresents.has(P.id)) MottyPresents.place(api, P.id, at[0], at[1], { y: 0.9 }); }
   api.checkpoint('w5kitchen', W.kitchen.x0 - 2.4, W.kitchen.z1 + 2.4, { name: 'The outdoor kitchen', yaw: Math.PI });
@@ -54179,6 +54315,7 @@ MOTTY_W5.chaseStep = function (g, dt) {
 MOTTY_W5.chaseDrop = function (g, grabbed) {
   const W = MOTTY_W5, S = W.chase, gr = W.actor(g, 'grabber');
   const gifts = MOTTY_W5_GIFTS.filter(P => P.where === 'chase'), P = gifts[S.drops]; S.drops++;
+  S.grabUntil = 0;
   if (grabbed) S.grabs++;
   S.alt = Math.max(0.5, 2.4 - S.drops * 0.62);
   const x = gr.x - Math.sin(gr.yaw) * 1.4, z = gr.z - Math.cos(gr.yaw) * 1.4;
@@ -55383,7 +55520,7 @@ MOTTY_W6.buildMain = function (api, g) {
   // (a parked car-kind ride keeps y = 0 until it moves, and never knows about the house floor: it sits on the ground there, and on the floor indoors)
   if (W.vac) { const sync0 = W.vac.syncMover; W.vac.syncMover = function () { const gy = MOTTY_W6.height(this.x, this.z); if (this.y < gy) this.y = gy; sync0.call(this); if (this.mv && MOTTY_W6.inHouse(this.x, this.z) && Math.abs(this.x) < 8.4) this.mv.y += 0.19; }; W.vac.syncMover(); }
   W.buildMess(api, g);
-  for (const dog of ['daisy', 'winston']) { const it = api.interact({ x: 0, z: 0, r: 2.4, label: 'BRUSH', when: gg => { const a = W.actor(gg, dog); if (a) { it.x = a.x; it.z = a.z; } return W.brushWhen(gg, dog); }, fn: gg => W.brushDog(gg, dog) }); }
+  for (const dog of ['daisy', 'winston']) { const it = api.interact({ x: 0, z: 0, r: 2.8, label: 'BRUSH', when: gg => { const a = W.actor(gg, dog); if (a) { it.x = a.x; it.z = a.z; } return W.brushWhen(gg, dog); }, fn: gg => W.brushDog(gg, dog) }); }
 
   /* ---- FEED THEM: scoop it into the bowls (its own game: src/60_motty_world6_ea_dinner.js) ---- */
   W.feedDef = W.addDinner(api, g, lift);
@@ -55496,7 +55633,7 @@ MOTTY_W6.brushWhen = function (g, dog) {
   const W = MOTTY_W6, a = W.actor(g, dog); if (!a || a.hidden || g.player.vehicle) return false;
   if (g.missions.state('clean') !== 'active' || g.flag('brushed:' + dog) || !g.flag('shedding')) return false;
   if (W.carryShoe || W.carryMug) return false;
-  const d = Math.hypot(a.x - g.player.x, a.z - g.player.z); return d < 2.4;
+  const d = Math.hypot(a.x - g.player.x, a.z - g.player.z); return d < 2.8 && W.inHouse(a.x, a.z) === W.inHouse(g.player.x, g.player.z);
 };
 MOTTY_W6.brushDog = function (g, dog) {
   const W = MOTTY_W6, a = W.actor(g, dog), p = g.player;
@@ -55543,7 +55680,16 @@ MOTTY_W6.cleanStep = function (g, dt) {
       W.shedT = 2.6;
       const dogs = ['daisy', 'winston'].filter(id => !g.flag('brushed:' + id)).map(id => W.actor(g, id)).filter(a => a && !a.hidden);
       const a = dogs[Math.floor(Math.random() * dogs.length)], S = W.mess.find(Mx => Mx.shed && !Mx.on);
-      if (a && S) { const ang = Math.random() * TAU; S.x = a.x + Math.cos(ang) * 0.9; S.z = a.z + Math.sin(ang) * 0.9; S.mv.x = S.x; S.mv.z = S.z; S.mv.y = W.floorAt(g, S.x, S.z) + 0.01; S.mv.visible = true; S.on = true; S.t = 0; S.mv.scale = 1; g.fx.burst(S.x, S.mv.y + 0.4, S.z, 'puff', 4, '#e8c8a0'); }
+      // Dogs can lie against furniture. Put loose hair on nearby vacuum
+      // routes, never through a wall, in a cupboard, or on another tuft.
+      let spot = null, nearest = 4.5;
+      if (a && S) for (const pos of W.MESS) {
+        const [x,z] = pos, d = Math.hypot(x - a.x, z - a.z);
+        if (d >= nearest || W.inHouse(x,z) !== W.inHouse(a.x,a.z)) continue;
+        if (W.mess.some(m => m.on && Math.hypot(m.x-x,m.z-z) < .75)) continue;
+        spot = pos; nearest = d;
+      }
+      if (spot) { S.x = spot[0]; S.z = spot[1]; S.mv.x = S.x; S.mv.z = S.z; S.mv.y = W.floorAt(g, S.x, S.z) + 0.01; S.mv.visible = true; S.on = true; S.t = 0; S.mv.scale = 1; g.fx.burst(S.x, S.mv.y + 0.4, S.z, 'puff', 4, '#e8c8a0'); }
     }
   }
   // the Count, counting dog hairs on the sofa, and the vacuum coming near
@@ -55565,11 +55711,14 @@ MOTTY_W6.cleanStep = function (g, dt) {
 };
 MOTTY_W6.nextClean = function (g) {
   const W = MOTTY_W6, p = g.player;
-  if (!(p.vehicle && p.vehicle === W.vac)) {
-    if (g.flag('shedding') && W.messLeft() > 0 && !(g.flag('brushed:daisy') && g.flag('brushed:winston'))) { const id = ['daisy', 'winston'].find(k => !g.flag('brushed:' + k)), a = W.actor(g, id); if (a && !a.hidden) return { x: a.x, z: a.z, y: a.y + 1.2, label: 'Brush ' + MottyCast.get(id).name }; }
-    if (W.vac) return { x: W.vac.x, z: W.vac.z, y: W.HH + 1.6, label: 'The vacuum' };
+  const riding = p.vehicle && p.vehicle === W.vac;
+  // Stop the source of the mess before routing back over the same floor.
+  if (g.flag('shedding')) for (const id of ['daisy','winston']) {
+    const a = W.actor(g, id);
+    if (!a || a.hidden || g.flag('brushed:' + id)) continue;
+    return { x:a.x, z:a.z, y:a.y+1.2, label:(riding ? 'Hop off: brush ' : 'Brush ') + MottyCast.get(id).name };
   }
-  if (g.flag('shedding') && !(g.flag('brushed:daisy') && g.flag('brushed:winston')) && W.messLeft() <= 3) { const id = ['daisy', 'winston'].find(k => !g.flag('brushed:' + k)), a = W.actor(g, id); if (a && !a.hidden) return { x: a.x, z: a.z, y: a.y + 1.2, label: 'Hop off: brush ' + MottyCast.get(id).name }; }
+  if (!riding && W.vac) return { x: W.vac.x, z: W.vac.z, y: W.HH + 1.6, label: 'The vacuum' };
   // the nearest mess on this side of the walls first; the other side by way of the front door (never through a wall)
   const inP = W.inHouse(p.x, p.z);
   let best = null, bd = 1e9; for (const M of W.mess || []) if (M.on) { const d = Math.hypot(M.x - p.x, M.z - p.z) + (W.inHouse(M.x, M.z) === inP ? 0 : 1000); if (d < bd) { bd = d; best = M; } }
@@ -55762,10 +55911,10 @@ MOTTY_W6.updateWorld = function (g, dt) {
   if (W.sideStep) W.sideStep(g, dt);
   if (W.chaseStep) W.chaseStep(g, dt);
   // a walk-up job you are standing on wins the ACTION button over a relative standing nearby
-  let dI = 1e9;
-  for (const it of g.world.interacts || []) { if (it.r > 50) continue; if (it.when && !it.when(g)) continue; const d = Math.hypot(it.x - p.x, it.z - p.z); if (d < (it.r || 2.2) && d < dI) dI = d; }
+  let dI = 1e9, brushing = false;
+  for (const it of g.world.interacts || []) { if (it.r > 50) continue; if (it.when && !it.when(g)) continue; const d = Math.hypot(it.x - p.x, it.z - p.z); if (d < (it.r || 2.2)) { if (it.label === 'BRUSH') brushing = true; dI = Math.min(dI, d); } }
   if (W.vac && !p.vehicle) { const d = Math.hypot(W.vac.x - p.x, W.vac.z - p.z); if (d < 2.6 && d < dI) dI = d; }   // RIDE the vacuum wins over PAT
-  for (const id of MOTTY_W6_CAST_IDS.concat(['countin'])) { const a = W.actor(g, id); if (a) a.def.noTalk = dI < Math.hypot(a.x - p.x, a.z - p.z) || !!(M.state('clean') === 'active' && (id === 'daisy' || id === 'winston') && W.brushWhen(g, id)); }
+  for (const id of MOTTY_W6_CAST_IDS.concat(['countin'])) { const a = W.actor(g, id); if (a) a.def.noTalk = dI < Math.hypot(a.x - p.x, a.z - p.z) || (brushing && (id === 'daisy' || id === 'winston')); }
   // keep the main quest on the HUD tracker (side quests start quietly)
   const main = M.list.find(m => m.state === 'active' && !m.def.side);
   if (main && M.tracked !== main.id) { const tm = M.get(M.tracked); if (!tm || tm.def.side && !tm.def.giver) M.tracked = main.id; }
@@ -68488,6 +68637,9 @@ MOTTY_W8H.perfCast = function (g) {
     const base = a._fullModel || (a._fullModel = a.model);
     if (a.model !== base && a.model !== a._lodModel) { a._fullModel = a.model; a._lodModel = null; }
     const far = a !== sp && (d > thr || full >= maxFull);
+    // Imported faces use the original skinned mesh even at distance. Spend
+    // extra subdivision on the speaker or the closest subject at the table.
+    if (a.ch) a.ch.groupDetail = many && a !== sp && (sp || full > 0 || far) ? 'base' : null;
     if (!far && a !== sp) full++;
     const B = a._fullModel, want = far && B.lod ? (a._lodModel || (a._lodModel = Object.assign(Object.create(B), { geo: B.lod }))) : B;
     if (a.model !== want) a.model = want;
